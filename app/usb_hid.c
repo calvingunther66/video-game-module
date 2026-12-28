@@ -37,6 +37,7 @@ static uint8_t kb_modifier;
 static uint8_t kb_keys[6]; // non-modifier keycodes; 0 = empty slot
 static uint8_t mouse_buttons; // bit0=left, bit1=right, bit2=middle
 static uint16_t consumer_usage;
+static volatile uint8_t kb_leds; // what the computer says is on
 
 bool usb_hid_ready(void) {
     return tud_ready();
@@ -161,9 +162,8 @@ void usb_hid_release_held(void) {
 
 //--------------------------------------------------------------------+
 // Mandatory (non-weak) TinyUSB HID callbacks. The VGM has no GET_REPORT
-// data to offer and ignores SET_REPORT (e.g. host->device keyboard LED
-// state) from the host - both are legitimate no-ops for an
-// injection-only HID device.
+// data to offer. The computer sends the state of the keyboard's lights as an
+// output report.
 //--------------------------------------------------------------------+
 
 uint16_t tud_hid_get_report_cb(
@@ -187,10 +187,13 @@ void tud_hid_set_report_cb(
     uint8_t const* buffer,
     uint16_t bufsize) {
     (void)instance;
-    (void)report_id;
-    (void)report_type;
-    (void)buffer;
-    (void)bufsize;
+    if(report_type == HID_REPORT_TYPE_OUTPUT && report_id == REPORT_ID_KEYBOARD && bufsize) {
+        kb_leds = buffer[0];
+    }
+}
+
+uint8_t usb_hid_leds(void) {
+    return kb_leds;
 }
 
 //--------------------------------------------------------------------+

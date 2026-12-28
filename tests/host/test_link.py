@@ -460,6 +460,7 @@ def test_hid(program):
     assert flipper.run(HID, key(0x0A)) == b"\1"  # nothing plugged in
     module.do("usb 1")
     assert flipper.run(HID, key(0x0A)) == b"\0"
+    assert flipper.run(HID, key(0x0B)) == b"\0\5"  # Num and Scroll Lock are lit
     script = (
         key(1, 0xE1, 0) + key(1, 4, 0) + key(2, 4, 0) + key(2, 0xE1, 0)
         + key(4, 5, 0xFB) + key(5, 1, 1) + key(5, 1, 0) + key(6, 0xFF)
