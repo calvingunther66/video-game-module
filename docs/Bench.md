@@ -28,8 +28,8 @@ The analyzer only looks. A pin that something else drives, for example the
    *Serial Port* with that port at the default speed, then *Scan for devices*.
 3. Turn off the channels you don't need: fewer channels allow higher rates and longer captures.
 
-The driver is part of libsigrok since 2023. The 0.5.2 release and packages made from it are older:
-take a nightly build of PulseView. On the command line:
+The driver is newer than the last release of libsigrok (0.5.2), and so than most packages: take a
+nightly build of PulseView. On the command line:
 
 ```bash
 sigrok-cli -d raspberrypi-pico:conn=/dev/ttyACM2 --scan
