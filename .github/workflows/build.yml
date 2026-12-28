@@ -137,6 +137,8 @@ jobs:
           path: debug
       - name: Run it
         run: tests/bench/rp2040/run.sh debug/mirror.elf debug/desktop.elf
+      - name: Run the bus expander
+        run: tests/bus/run.sh
 
   release:
     name: Draft release

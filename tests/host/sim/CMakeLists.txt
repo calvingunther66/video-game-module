@@ -26,6 +26,7 @@ list(APPEND BENCH ${BENCH_TESTS}/fake_hw.c ${BENCH_TESTS}/demo_signal.c)
 add_executable(vgm_sim
 	sim.c
 	sim_usb.c
+	sim_bus.c
 	sim_bench.c
 	${BENCH}
 	${APP}/uart.c
@@ -51,7 +52,7 @@ target_compile_definitions(vgm_sim PRIVATE
 	FW_VERSION_MAJOR=${CMAKE_MATCH_1} FW_VERSION_MINOR=${CMAKE_MATCH_2} FW_VERSION_PATCH=${CMAKE_MATCH_3}
 )
 target_compile_options(vgm_sim PRIVATE -g -O1)
-set_source_files_properties(sim.c sim_usb.c sim_bench.c ${BENCH} ${APP}/uart.c ${APP_COPROC}
+set_source_files_properties(sim.c sim_usb.c sim_bus.c sim_bench.c ${BENCH} ${APP}/uart.c ${APP_COPROC}
 	PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-missing-field-initializers;-fsanitize=undefined;-fno-sanitize-recover=undefined")
 target_link_libraries(vgm_sim PRIVATE pthread m)
 target_link_options(vgm_sim PRIVATE -fsanitize=undefined)

@@ -1,4 +1,5 @@
 #include "coproc.h"
+#include "coproc_bus.h"
 #include "coproc_gpio.h"
 #include "coproc_heatshrink.h"
 #include "coproc_hid.h"
@@ -300,6 +301,7 @@ void coproc_init(void) {
     coproc_register_task(COPROC_TASK_HID_INJECT, coproc_hid_run);
     coproc_register_task(COPROC_TASK_EVENTS, events_run);
     coproc_gpio_init();
+    coproc_bus_init();
 
     TaskHandle_t handle = NULL;
     BaseType_t status = xTaskCreate(

@@ -11,8 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from flipper import COPROC, FIRST, LAST, REQUEST, Flipper, LinkLost, Module, frame
 
-CRC, COMPRESS, DECOMPRESS, HID, GPIO, EVENTS = range(6)
-BENCH = 8
+CRC, COMPRESS, DECOMPRESS, HID, GPIO, EVENTS, _, BUS, BENCH = range(9)
 
 
 def session(program, **how):
@@ -30,7 +29,7 @@ def test_hello(program):
     )
     assert version == 2
     assert f"{major}.{minor}.{patch}" == open(f"{sys.path[0]}/../../VERSION").read().strip()
-    assert mask & 0x3F == 0x3F, hex(mask)
+    assert mask & 0x1BF == 0x1BF, hex(mask)
     assert (most, window, features & 3, baud) == (4096, 8, 3, 2_000_000)
     assert flipper.connections == 1
     module.close()
@@ -285,6 +284,170 @@ def test_gpio_edges_are_lost_loudly(program):
     flipper.pump(0.3)
     data = b"".join(data for _, data in flipper.events)
     assert 0xFF in data[0::6], "nothing says that edges were lost"
+    module.close()
+
+
+RELEASE, PWM, NONE = 0x00, 0x10, 0xFF
+I2C_OPEN, I2C_TRANSFER, I2C_SCAN = 0x20, 0x21, 0x22
+SPI_OPEN, SPI_TRANSFER, UART_OPEN, UART_WRITE = 0x30, 0x31, 0x40, 0x41
+
+
+def op(code, form="", *values, more=b""):
+    payload = struct.pack("<" + form, *values) + more
+    return struct.pack("<BH", code, len(payload)) + payload
+
+
+def bus(flipper, *ops):
+    """Runs the ops in one job: [(status, bytes)]"""
+    got, out = flipper.run(BUS, b"".join(ops)), []
+    while got:
+        status, size = struct.unpack("<BH", got[:3])
+        out.append((status, got[3 : 3 + size]))
+        got = got[3 + size :]
+    return out
+
+
+def test_bus_pwm(program):
+    module, flipper = session(program)
+    assert bus(flipper, op(PWM, "BIH", 16, 1000, 2500)) == [(0, struct.pack("<I", 1001))]
+    module.expect("pwm 16 1000 2500")
+    got = bus(
+        flipper,
+        op(PWM, "BIH", 17, 2000, 1),  # 16 and 17 have one counter
+        op(PWM, "BIH", 17, 1000, 1),
+        op(PWM, "BIH", 24, 1000, 1),  # the HDMI clock's
+        op(PWM, "BIH", 9, 1000, 1),
+        op(PWM, "BIH", 21, 0, 1),
+        op(PWM, "BIH", 21, 1000, 10001),
+        op(I2C_OPEN, "BBI", 16, 17, 100000),
+        op(RELEASE, "B", 16),
+        op(PWM, "BI", 21, 1000),
+        op(0x7F),
+    )
+    assert [status for status, _ in got] == [9, 0, 1, 1, 3, 3, 4, 0, 3, 2], got
+    module.expect("pwm 16 off")
+    # Setting the mode ends it as well, and then the pin is free for others
+    assert results(flipper.run(GPIO, record(MODE, 17, OUT))) == [(0, 0)]
+    module.expect("pwm 17 off")
+    assert bus(flipper, op(I2C_OPEN, "BBI", 16, 17, 100000))[0][0] == 0
+    module.close()
+
+
+def test_bus_i2c(program):
+    module, flipper = session(program)
+    got = bus(
+        flipper,
+        op(I2C_TRANSFER, "BBHB", 0, 0x50, 1, 10),  # not open
+        op(I2C_OPEN, "BBI", 17, 16, 100000),  # the wrong way round
+        op(I2C_OPEN, "BBI", 16, 17, 0),
+        op(I2C_OPEN, "BBI", 22, 23, 400000),
+        op(I2C_SCAN, "B", 1),
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 0, 10, more=b"\x10hello"),
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 5, 10, more=b"\x10"),
+        op(I2C_TRANSFER, "BBHB", 1, 0x51, 5, 10, more=b"\x10"),
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 0, 10),
+        op(I2C_TRANSFER, "BBHB", 1, 0x03, 1, 10),
+        op(I2C_TRANSFER, "BBHB", 2, 0x50, 1, 10),
+    )
+    assert got == [
+        (5, b""), (1, b""), (3, b""), (0, struct.pack("<BI", 1, 400000)), (0, b"\x50"),
+        (0, b""), (0, b"hello"), (6, b""), (3, b""), (3, b""), (3, b""),
+    ], got  # fmt: skip
+    # The two buses beside each other; opening one again keeps its pins
+    got = bus(
+        flipper,
+        op(I2C_OPEN, "BBI", 28, 29, 100000),
+        op(I2C_OPEN, "BBI", 26, 27, 100000),  # moves bus 1
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 5, 10, more=b"\x10"),
+        op(PWM, "BIH", 22, 50, 750),
+        op(PWM, "BIH", 28, 50, 750),
+    )
+    assert [status for status, _ in got] == [0, 0, 0, 0, 4], got
+    # A result that doesn't fit is refused, and the job goes on after it
+    got = bus(
+        flipper,
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 4000, 10),
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 200, 10),
+        op(I2C_TRANSFER, "BBHB", 1, 0x50, 20, 10),
+    )
+    assert [(s, len(d)) for s, d in got] == [(0, 4000), (3, 0), (0, 20)]
+    module.close()
+
+
+def test_bus_spi(program):
+    module, flipper = session(program)
+    pins = (22, 23, 26, 27)
+    got = bus(
+        flipper,
+        op(SPI_TRANSFER, "BH", 0, 1),
+        op(SPI_OPEN, "BBBBBI", *pins, 4, 1000000),
+        op(SPI_OPEN, "BBBBBI", 22, 23, 23, NONE, 0, 1000000),
+        op(SPI_OPEN, "BBBBBI", NONE, 23, 26, NONE, 0, 1000000),
+        op(SPI_OPEN, "BBBBBI", *pins, 0, 1000000),
+        op(SPI_TRANSFER, "BH", 1, 0, more=b"\x9f"),
+        op(SPI_TRANSFER, "BH", 0, 3),
+        op(SPI_TRANSFER, "BH", 2, 1, more=b"\x01\x02"),
+        op(SPI_TRANSFER, "BH", 4, 1),
+    )
+    assert got == [
+        (5, b""), (3, b""), (3, b""), (1, b""), (0, struct.pack("<I", 1000000)),
+        (0, b""), (0, b"\xff\xff\xff"), (0, b"\xfe\xfd\xff"), (3, b""),
+    ], got  # fmt: skip
+    module.read_lines(0.2)
+    # Selected through the first two
+    assert [x for x in module.lines if "cs" in x] == ["cs 0", "cs 0", "cs 1", "cs 0", "cs 1"]
+    # Without MISO there is nothing to read
+    got = bus(
+        flipper,
+        op(SPI_OPEN, "BBBBBI", 22, 23, NONE, NONE, 0, 1000000),
+        op(SPI_TRANSFER, "BH", 0, 0, more=b"\1"),
+        op(SPI_TRANSFER, "BH", 0, 1),
+    )
+    assert [status for status, _ in got] == [0, 0, 1]
+    module.close()
+
+
+def test_bus_uart(program):
+    module, flipper = session(program)
+    got = bus(
+        flipper,
+        op(UART_WRITE, more=b"?"),
+        op(UART_OPEN, "BBI", NONE, NONE, 9600),
+        op(UART_OPEN, "BBI", 24, 25, 10),
+        op(UART_OPEN, "BBI", 24, 25, 9600),
+        op(UART_WRITE, more=b"AT\r"),
+        op(UART_WRITE, more=bytes(150)),
+    )
+    assert got == [
+        (5, b""), (3, b""), (3, b""), (0, struct.pack("<I", 9600)),
+        (0, b"\3\0"), (0, b"\x64\0"),
+    ], got  # fmt: skip
+    module.expect("uart 41540d")
+    module.do("serial 4f4b")
+    flipper.pump(0.1)
+    assert not flipper.events  # not asked for
+    flipper.subscribe(BUS)
+    flipper.wait(lambda: flipper.events, "bytes")
+    assert flipper.events.pop() == (BUS, b"\x40\0OK")
+    module.do("serial 0d0a")
+    flipper.wait(lambda: flipper.events, "bytes")
+    assert flipper.events.pop() == (BUS, b"\x40\0\r\n")
+    assert bus(flipper, op(RELEASE, "B", 25), op(UART_WRITE, more=b"?")) == [(0, b""), (5, b"")]
+    module.close()
+
+
+def test_bus_malformed(program):
+    module, flipper = session(program)
+    pwm = op(PWM, "BIH", 16, 1000, 2500)
+    for job in (b"", b"\0", pwm + b"\0\1", pwm[:-1]):
+        assert flipper.run(BUS, job) is None, job
+    module.read_lines(0.05)
+    assert not [x for x in module.lines if "pwm" in x]
+    # More results than fit into a message: the last ones are missing
+    flipper.run(BUS, op(SPI_OPEN, "BBBBBI", 22, 23, 26, 27, 0, 1000000))
+    job = (op(SPI_TRANSFER, "BH", 0, 4090) + op(RELEASE, "B", 16)) * 2
+    got = bus(flipper, job)
+    assert [(s, len(d)) for s, d in got] == [(0, 4090), (0, 0)], got
     module.close()
 
 
