@@ -549,6 +549,10 @@ uint64_t bench_hw_adc_position(void) {
     return unwrap(place, adc.plan.block_count * per_block, estimate);
 }
 
+bool bench_hw_adc_active(void) {
+    return adc.active;
+}
+
 bool bench_hw_adc_lost(void) {
     return adc.active && (adc_hw->fcs & ADC_FCS_OVER_BITS);
 }

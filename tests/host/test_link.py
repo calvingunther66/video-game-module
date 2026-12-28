@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from flipper import COPROC, FIRST, LAST, REQUEST, Flipper, LinkLost, Module, frame
 
 CRC, COMPRESS, DECOMPRESS, HID, GPIO, EVENTS = range(6)
+BENCH = 8
 
 
 def session(program, **how):
@@ -352,6 +353,57 @@ def test_garbage_restarts_the_link(program):
         pass
     flipper.start()
     assert flipper.run(CRC, b"123456789") == struct.pack("<I", 0xCBF43926)
+    module.close()
+
+
+def test_bench(program):
+    module, flipper = session(program)
+    _, major, minor, patch, mask, *_ = struct.unpack("<BBBBIHBBI", flipper.hello)
+    assert mask & 1 << BENCH
+
+    def job(op, form="", *values, tail=b""):
+        answer = flipper.run(BENCH, struct.pack("<B" + form, op, *values) + tail, 6)
+        assert answer[0] == 0, f"job {op:#x}: status {answer[0]}"
+        return answer[1:]
+
+    # The first letter of the demo UART on channel 0, 115200 baud at 1.152 MHz
+    job(1, "HIIIHHHHH", 1, 1152000, 20000, 100, 0, 0, 0, 1, 0)
+    end = time.monotonic() + 3
+    while job(2)[0] != 3:
+        assert time.monotonic() < end
+    levels, part, more = [], 0, 1
+    while more:
+        answer = job(4, "H", part)
+        got, more = struct.unpack_from("<HB", answer)
+        assert got == part
+        part, at = part + 1, 3
+        while at < len(answer):
+            head = answer[at] | answer[at + 1] << 8
+            at += 2
+            count = head >> 11
+            shift = 0
+            while not head >> 11:
+                count |= (answer[at] & 127) << shift
+                shift += 7
+                at += 1
+                if answer[at - 1] < 128:
+                    break
+            levels += [head & 1] * count
+    assert len(levels) == 20000
+    trigger = struct.unpack_from("<Q", job(2), 15)[0]
+    assert levels[trigger - 1] == 1 and levels[trigger] == 0
+    letters = bytes(
+        sum(levels[trigger + 5 + 10 * (10 * n + bit + 1)] << bit for bit in range(8))
+        for n in range(14)
+    )
+    assert letters == b"Flipware Bench", letters
+    job(5)
+
+    # The ADC is the scope's while it runs.
+    job(0x10, "BI", 1, 50000)
+    assert flipper.run(GPIO, bytes([3, 26, 0]))[0] == 6
+    job(0x12)
+    assert flipper.run(GPIO, bytes([3, 26, 0]))[0] == 0
     module.close()
 
 

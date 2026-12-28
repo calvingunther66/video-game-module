@@ -7,7 +7,7 @@
  * number of words (logic) or conversions (ADC) written since the start, so
  * position modulo the ring size is the place in the ring.
  */
-#include "bench_types.h"
+#include "bench_pattern.h"
 
 typedef enum {
     BenchHwOk,
@@ -53,11 +53,31 @@ BenchHwError bench_hw_adc_start(const BenchHwAdc* plan);
 void bench_hw_adc_stop(void);
 uint64_t bench_hw_adc_position(void);
 bool bench_hw_adc_lost(void);
+bool bench_hw_adc_active(void);
 
 // One block of BENCH_BLOCK_SIZE bytes, or NULL when the rest of the firmware
 // needs what is left.
 uint32_t* bench_hw_block_alloc(void);
 void bench_hw_block_free(uint32_t* block);
 
-// GPIO 21, 24 and 25 drive the RGB LED unless a capture looks at them.
+// GPIO 21, 24 and 25 drive the RGB LED unless a capture or the generator uses
+// them. Calls nest: the LED comes back with the last release.
 void bench_hw_led_release(bool released);
+
+// ---- generator -----------------------------------------------------------
+
+// Plays the pattern, over and over with loop. Its words must stay until the
+// stop. The pins float again after it.
+BenchHwError bench_hw_pattern_start(const BenchPattern* pattern, bool loop);
+void bench_hw_pattern_stop(void);
+bool bench_hw_pattern_running(void); // false once a single pass is over
+
+// duty is in tenths of a percent. frequency is replaced by the real one. Pins
+// that share a PWM slice share the frequency: false when the other one is in
+// use at another, or when the pin or the frequency can't be.
+bool bench_hw_pwm_start(uint8_t pin, uint32_t* frequency, uint16_t duty);
+void bench_hw_pwm_stop(uint8_t pin);
+
+// Memory for a pattern, or NULL
+uint32_t* bench_hw_pattern_alloc(uint32_t words);
+void bench_hw_pattern_free(uint32_t* words);

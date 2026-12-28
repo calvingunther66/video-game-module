@@ -53,6 +53,7 @@ target_link_libraries(firmware
 	hardware_spi
 	hardware_dma
 	hardware_pio
+	hardware_pwm
 	hardware_adc
 	libdvi
 	libsprite

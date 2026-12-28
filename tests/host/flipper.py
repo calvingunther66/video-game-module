@@ -247,6 +247,8 @@ class Flipper:
             self.buffer = b""
             self.send(frame(HEARTBEAT))
             while True:
+                # It may have called again before the heartbeat got there.
+                self.buffer = self.buffer.lstrip(b"\xf0")
                 got = self.next_frame()
                 if got:
                     break

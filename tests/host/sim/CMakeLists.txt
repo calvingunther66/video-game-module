@@ -16,9 +16,18 @@ set(KERNEL "${ROOT}/lib/freertos_kernel")
 set(PORT "${KERNEL}/portable/ThirdParty/GCC/Posix")
 file(GLOB APP_COPROC "${APP}/coproc*.c")
 
+# The Bench without the parts that need the RP2040, see tests/bench
+set(BENCH_TESTS "${ROOT}/tests/bench")
+foreach(part window runs scan engine synth pattern scope job)
+	list(APPEND BENCH "${APP}/bench/bench_${part}.c")
+endforeach()
+list(APPEND BENCH ${BENCH_TESTS}/fake_hw.c ${BENCH_TESTS}/demo_signal.c)
+
 add_executable(vgm_sim
 	sim.c
 	sim_usb.c
+	sim_bench.c
+	${BENCH}
 	${APP}/uart.c
 	${APP}/bitmaps.c
 	${APP_COPROC}
@@ -33,6 +42,7 @@ add_executable(vgm_sim
 # The simulated headers come first, so that they stand in for the Pico SDK's.
 target_include_directories(vgm_sim PRIVATE
 	${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_LIST_DIR}/stubs ${APP}
+	${APP}/bench ${BENCH_TESTS}
 	${KERNEL}/include ${PORT} ${PORT}/utils
 	${NANOPB_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR}
 )
@@ -41,7 +51,7 @@ target_compile_definitions(vgm_sim PRIVATE
 	FW_VERSION_MAJOR=${CMAKE_MATCH_1} FW_VERSION_MINOR=${CMAKE_MATCH_2} FW_VERSION_PATCH=${CMAKE_MATCH_3}
 )
 target_compile_options(vgm_sim PRIVATE -g -O1)
-set_source_files_properties(sim.c sim_usb.c ${APP}/uart.c ${APP_COPROC}
+set_source_files_properties(sim.c sim_usb.c sim_bench.c ${BENCH} ${APP}/uart.c ${APP_COPROC}
 	PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-missing-field-initializers;-fsanitize=undefined;-fno-sanitize-recover=undefined")
 target_link_libraries(vgm_sim PRIVATE pthread m)
 target_link_options(vgm_sim PRIVATE -fsanitize=undefined)

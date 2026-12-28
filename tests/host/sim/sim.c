@@ -10,6 +10,7 @@
  *   event T N       coproc_event_send(): task T, N counted bytes
  */
 #include "sim_hw.h"
+#include "sim_bench.h"
 #include "coproc.h"
 #include "frame.h"
 #include "led.h"
@@ -223,6 +224,7 @@ static void hardware_task(void* unused) {
             length = 0;
             command(line);
         }
+        sim_bench_tick();
         vTaskDelay(1);
     }
 }
@@ -234,6 +236,7 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
     uart_protocol_init();
     coproc_init();
+    sim_bench_init();
     xTaskCreate(hardware_task, "hardware", 4096, NULL, 2, NULL);
     vTaskStartScheduler();
     return 0;

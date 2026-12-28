@@ -38,19 +38,21 @@ export class Vgm {
 
     for (const pio of this.chip.pio) {
       pio.run = () => {};
-      pio.machines.forEach((machine) => {
+      pio.machines.forEach((machine, index) => {
         machine.due = 0;
         const write = machine.writeUint32.bind(machine);
         machine.writeUint32 = (offset, value) => {
+          const before = machine.shiftCtrl;
           write(offset, value);
-          if (offset === 8 && (value & 0x80000000) !== 0 && machine.rxFIFO.size !== 8) {
-            machine.rxFIFO = new FIFO(8);
-            machine.updateDMARx();
-          }
-          if (offset === 8 && (value & 0x40000000) !== 0 && machine.txFIFO.size !== 8) {
-            machine.txFIFO = new FIFO(8);
-            machine.updateDMATx();
-          }
+          // Joining or splitting the FIFOs also empties them.
+          const join = machine.shiftCtrl >>> 30;
+          if (offset !== 8 || join === before >>> 30) return;
+          machine.txFIFO = new FIFO([4, 8, 0, 0][join]);
+          machine.rxFIFO = new FIFO([4, 0, 8, 0][join]);
+          machine.updateDMATx();
+          machine.updateDMARx();
+          pio.rxStall &= ~(0x01010101 << index);
+          pio.txStall &= ~(0x01010101 << index);
         };
       });
     }
@@ -128,6 +130,19 @@ export class Vgm {
         this.clock.tick(nanos);
       }
     }
+  }
+
+  // Runs a job (see bench_job.h) and returns the answer without its status.
+  job(...bytes) {
+    this.output.length = 0;
+    this.send([61, bytes.length & 255, bytes.length >> 8, ...bytes]);
+    const size = () => this.output[0] | (this.output[1] << 8);
+    if (!this.runUntil(() => this.output.length >= 2 && this.output.length >= 2 + size(), 3e7)) {
+      throw new Error(`job ${bytes[0]}: no answer`);
+    }
+    const [status, ...answer] = this.output.slice(2);
+    if (status !== 0) throw new Error(`job ${bytes[0]}: status ${status}`);
+    return Buffer.from(answer);
   }
 
   runUntil(done, limit) {

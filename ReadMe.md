@@ -10,8 +10,8 @@ screen over HDMI, and adds:
   can send events back.
 - **Bus expander:** the module's breakout pins (GPIO 16, 17 and 21 to 29) are usable from the Flipper.
 - **Keyboard and mouse:** the Flipper can type and point through the module's own USB-C port.
-- **Logic analyzer:** the breakout pins show up in PulseView over USB-C, up to 126 MHz, with four slow
-  analog inputs. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
+- **Bench:** the breakout pins as a logic analyzer for PulseView over USB-C, up to 126 MHz, and as an
+  analyzer, slow scope and signal generator for the Flipper. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
 - **Desktop (preview):** a desktop on HDMI, streamed to a computer over USB as well.
 
 It also works on a Flipper with another firmware, as a screen mirror.

@@ -54,6 +54,7 @@
 #define COPROC_GPIO_STATUS_BAD_ARG   3 // unknown mode
 #define COPROC_GPIO_STATUS_NO_ADC    4 // ADC op on a pin without an ADC channel
 #define COPROC_GPIO_STATUS_NOT_OUTPUT 5 // write to a pin that isn't in output mode
+#define COPROC_GPIO_STATUS_BUSY      6 // ADC op while the Bench is sampling with it
 
 // Registers the task and its events.
 void coproc_gpio_init(void);
