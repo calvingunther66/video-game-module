@@ -13,7 +13,8 @@ screen over HDMI, and adds:
 - **Keyboard and mouse:** the Flipper can type and point through the module's own USB-C port.
 - **Bench:** the breakout pins as a logic analyzer for PulseView over USB-C, up to 126 MHz, and as an
   analyzer, slow scope and signal generator for the Flipper. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
-- **Desktop (preview):** a desktop on HDMI, streamed to a computer over USB as well.
+- **Desktop:** the Flipper's screen beside a file manager for its SD card and its apps, on HDMI and in
+  a window on a computer, whose keyboard and mouse work it. See [docs/Desktop.md](docs/Desktop.md).
 
 It also works on a Flipper with another firmware, as a screen mirror.
 
@@ -44,14 +45,16 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_M
 cmake --build build    # build/app/flipware-vgm-<version>.uf2
 ```
 
-`-DVGM_DESKTOP=ON` builds the desktop variant.
-
 ## Tests
 
-`tests/host/run.sh` runs the link and coprocessor code on your computer, with a script in the
-Flipper's place. `tests/bench/run.sh` and `tests/bench/rp2040/run.sh build/app/firmware.elf` test the
-logic analyzer, the second one in an emulator of the RP2040, where `tests/bus/run.sh` checks the bus
-expander's signals. `make -C tools/desktop_preview` renders the desktop to PNG files.
+`tests/host/run.sh` runs the link, coprocessor and desktop code on your computer, with a script in
+the place of the Flipper and of the computer on the USB port. `make -C tools/desktop_preview` draws
+the desktop's screens and compares them with the pictures in `tools/desktop_preview/golden/`; after a
+change that is meant to be seen, `make -C tools/desktop_preview golden` takes the new ones over.
+`tests/bench/run.sh` and `tests/bench/rp2040/run.sh build/app/firmware.elf` test the logic analyzer,
+the second one with the whole firmware in an emulator of the RP2040, where `tests/bus/run.sh` checks
+the bus expander's signals. `tests/host/flipware.py` connects the simulated module to the real
+Flipware, which runs in FlipperEmu.
 
 ## Working on it
 

@@ -1,11 +1,8 @@
 /*
- * Host-side preview of the VGM desktop shell.
- *
- * Builds app/desktop/{gfx,desktop,assets_gen}.c natively, renders a few
- * scenes and writes them as 640x480 PNGs, exactly as the VGM would send
- * them over HDMI (RGB565 palette, each logical pixel doubled).
- *
- *   make -C tools/desktop_preview && ls tools/desktop_preview/out
+ * Renders scenes of the VGM desktop on a computer: app/desktop's drawing code
+ * is portable. Each scene becomes a .raw file, the palette's 256 RGB565 values
+ * and then the framebuffer; golden.py makes PNG files of them and compares
+ * those with the ones in golden/.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,109 +11,22 @@
 #include "assets_gen.h"
 #include "desktop.h"
 
-/* ---- minimal PNG writer (stored deflate, no zlib dependency) ---- */
+static const char* out_dir;
 
-static uint32_t crc_table[256];
-
-static void crc_init(void) {
-    for(uint32_t n = 0; n < 256; n++) {
-        uint32_t c = n;
-        for(int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-        crc_table[n] = c;
-    }
-}
-
-static uint32_t crc(uint32_t c, const uint8_t* p, size_t n) {
-    c ^= 0xFFFFFFFFu;
-    while(n--) c = crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
-
-static void put32(uint8_t* p, uint32_t v) {
-    p[0] = v >> 24;
-    p[1] = v >> 16;
-    p[2] = v >> 8;
-    p[3] = v;
-}
-
-static void chunk(FILE* f, const char* type, const uint8_t* data, uint32_t len) {
-    uint8_t hdr[8];
-    put32(hdr, len);
-    memcpy(hdr + 4, type, 4);
-    fwrite(hdr, 1, 8, f);
-    if(len) fwrite(data, 1, len, f);
-    uint32_t c = crc(0, (const uint8_t*)type, 4);
-    c = crc(c, data, len);
-    uint8_t cb[4];
-    put32(cb, c);
-    fwrite(cb, 1, 4, f);
-}
-
-static void write_png(const char* path, const uint8_t* rgb, int w, int h) {
-    size_t raw_len = (size_t)h * (1 + (size_t)w * 3);
-    uint8_t* raw = malloc(raw_len);
-    for(int y = 0; y < h; y++) {
-        raw[y * (1 + w * 3)] = 0;
-        memcpy(&raw[y * (1 + w * 3) + 1], &rgb[(size_t)y * w * 3], (size_t)w * 3);
-    }
-    size_t nblocks = (raw_len + 65534) / 65535;
-    size_t z_len = 2 + raw_len + nblocks * 5 + 4;
-    uint8_t* z = malloc(z_len);
-    size_t o = 0;
-    z[o++] = 0x78;
-    z[o++] = 0x01;
-    uint32_t a = 1, b = 0;
-    for(size_t i = 0; i < raw_len; i++) {
-        a = (a + raw[i]) % 65521;
-        b = (b + a) % 65521;
-    }
-    for(size_t off = 0; off < raw_len; off += 65535) {
-        size_t n = raw_len - off > 65535 ? 65535 : raw_len - off;
-        z[o++] = off + n >= raw_len;
-        z[o++] = n & 0xFF;
-        z[o++] = n >> 8;
-        z[o++] = ~n & 0xFF;
-        z[o++] = (~n >> 8) & 0xFF;
-        memcpy(&z[o], &raw[off], n);
-        o += n;
-    }
-    put32(&z[o], (b << 16) | a);
-    o += 4;
-
+static void save(const char* name) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.raw", out_dir, name);
     FILE* f = fopen(path, "wb");
-    if(!f) {
+    if(!f || fwrite(gfx_palette, 1, sizeof(gfx_palette), f) != sizeof(gfx_palette) ||
+       fwrite(gfx_fb, 1, sizeof(gfx_fb), f) != sizeof(gfx_fb) || fclose(f) != 0) {
         perror(path);
         exit(1);
     }
-    fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
-    uint8_t ihdr[13] = {0};
-    put32(ihdr, w);
-    put32(ihdr + 4, h);
-    ihdr[8] = 8; /* bit depth */
-    ihdr[9] = 2; /* RGB */
-    chunk(f, "IHDR", ihdr, 13);
-    chunk(f, "IDAT", z, (uint32_t)o);
-    chunk(f, "IEND", NULL, 0);
-    fclose(f);
-    free(raw);
-    free(z);
-    printf("wrote %s\n", path);
 }
 
-/* Converts the framebuffer exactly like core 1 does, then doubles it. */
-static void snapshot(const char* path) {
-    const int W = GFX_W * 2, H = GFX_H * 2;
-    uint8_t* rgb = malloc((size_t)W * H * 3);
-    for(int y = 0; y < H; y++)
-        for(int x = 0; x < W; x++) {
-            uint16_t c = gfx_palette[gfx_fb[(y / 2) * GFX_W + x / 2]];
-            uint8_t* p = &rgb[((size_t)y * W + x) * 3];
-            p[0] = (uint8_t)(((c >> 11) & 0x1F) * 255 / 31);
-            p[1] = (uint8_t)(((c >> 5) & 0x3F) * 255 / 63);
-            p[2] = (uint8_t)((c & 0x1F) * 255 / 31);
-        }
-    write_png(path, rgb, W, H);
-    free(rgb);
+static void show(const desktop_state_t* s, const char* name) {
+    desktop_render(s);
+    save(name);
 }
 
 static void load_frame(const char* path, uint8_t* out) {
@@ -128,14 +38,7 @@ static void load_frame(const char* path, uint8_t* out) {
     fclose(f);
 }
 
-static void add_file(desktop_state_t* s, const char* name, bool dir, uint32_t size) {
-    dt_file_t* f = &s->files[s->file_count++];
-    snprintf(f->name, sizeof(f->name), "%s", name);
-    f->is_dir = dir;
-    f->size = size;
-}
-
-static void font_sheet(const char* path) {
+static void font_sheet(void) {
     static const struct {
         const char* name;
         const uint8_t* font;
@@ -173,62 +76,145 @@ static void font_sheet(const char* path) {
         gfx_icon(x, y + 6, icons[i], DT_C_TEXT);
         x += icons[i]->w + 4;
     }
-    snapshot(path);
+    save("font_sheet");
+}
+
+static void list_folder(desktop_state_t* s, int extra) {
+    static const struct {
+        const char* name;
+        bool dir;
+        uint32_t size;
+    } files[] = {
+        {"Weather_Station.sub", false, 912},
+        {"Tesla_Charge_Port_EU_and_AU_With_a_Name_That_Is_Longer_Than_the_Window.sub", false, 18533},
+        {"assets", true, 0},
+        {"Garage_Door_433.sub", false, 2381},
+        {"doorbell.sub", false, 1290444},
+        {"notes.txt", false, 47},
+        {"playlist", true, 0},
+    };
+    static dt_files_scan_t scan;
+    dt_files_scan_begin(&scan, false, NULL);
+    for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        dt_files_scan_add(&scan, files[i].name, files[i].dir, files[i].size);
+    for(int i = 0; i < extra; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "remote_%03d.ir", i);
+        dt_files_scan_add(&scan, name, false, 100u + (uint32_t)i * 37u);
+    }
+    dt_files_scan_end(&scan, &s->files);
+    strcpy(s->cwd, "/ext/subghz");
+    desktop_files_clamp(s);
 }
 
 int main(int argc, char** argv) {
-    const char* frame_path = argc > 1 ? argv[1] : "frames/desktop.bin";
-    const char* out = argc > 2 ? argv[2] : "out";
-    char path[256];
-    crc_init();
-    desktop_init_palette();
-
+    if(argc != 3) {
+        fprintf(stderr, "usage: %s FRAME OUT_DIR\n", argv[0]);
+        return 2;
+    }
+    out_dir = argv[2];
     static desktop_state_t s;
-    desktop_state_init(&s);
-    s.link_up = true;
-    s.have_frame = true;
-    load_frame(frame_path, s.frame);
-    s.battery_pct = 76;
-    s.sd_present = true;
-    strcpy(s.clock, "14:32");
-    s.input_ready = true;
-    strcpy(s.cwd, "/ext/subghz");
-    add_file(&s, "..", true, 0);
-    add_file(&s, "assets", true, 0);
-    add_file(&s, "Garage_Door_433.sub", false, 2381);
-    add_file(&s, "Tesla_Charge_Port_EU_and_AU_Long_Name.sub", false, 18533);
-    add_file(&s, "Weather_Station.sub", false, 912);
-    add_file(&s, "doorbell.sub", false, 1290444);
-    add_file(&s, "notes.txt", false, 47);
+    uint8_t frame[1024];
+    load_frame(argv[1], frame);
+    desktop_set_colours(DT_ORANGE, 0);
+    font_sheet();
 
-    s.focus = DT_FOCUS_FLIPPER;
-    desktop_render(&s);
-    snprintf(path, sizeof(path), "%s/01_flipper_focus.png", out);
-    snapshot(path);
+    desktop_state_init(&s);
+    show(&s, "no_link");
+
+    s.link_up = s.have_frame = true;
+    memcpy(s.frame, frame, sizeof(frame));
+    s.battery_pct = 76;
+    s.battery_health_pct = 98;
+    s.battery_cycles = 112;
+    s.sd_present = true;
+    s.sd_free_mb = 28390;
+    s.have_clock = true;
+    s.hour = 14;
+    s.minute = 32;
+    s.input_ready = true;
+    list_folder(&s, 0);
+    show(&s, "flipper");
 
     s.focus = DT_FOCUS_FILES;
-    s.file_sel = 3;
+    s.file_sel = 5;
     desktop_files_clamp(&s);
-    strcpy(s.status, "Copied 2 files");
-    desktop_render(&s);
-    snprintf(path, sizeof(path), "%s/02_files_focus.png", out);
-    snapshot(path);
+    strcpy(s.status, "Renamed to Garage_Door_433.sub");
+    show(&s, "files");
 
     s.focus = DT_FOCUS_DOCK;
     s.dock_sel = 2;
     s.status[0] = 0;
     s.charging = true;
     s.battery_pct = 9;
-    desktop_render(&s);
-    snprintf(path, sizeof(path), "%s/03_dock_focus.png", out);
-    snapshot(path);
+    s.config.clock_12h = true;
+    strcpy(s.config.dock[4], "/ext/subghz/Garage_Door_433.sub");
+    s.config.dock[5][0] = 0;
+    show(&s, "apps");
 
-    desktop_state_init(&s);
-    desktop_render(&s);
-    snprintf(path, sizeof(path), "%s/04_no_link.png", out);
-    snapshot(path);
+    s.focus = DT_FOCUS_FILES;
+    s.files_large = true;
+    list_folder(&s, 300);
+    s.file_sel = 21;
+    desktop_files_clamp(&s);
+    show(&s, "files_large");
+    s.file_scroll = s.files.count - 6; /* the rest of them is still to come */
+    s.file_sel = s.file_scroll + 2;
+    show(&s, "files_loading");
+    s.files_large = false;
+    list_folder(&s, 0);
 
-    snprintf(path, sizeof(path), "%s/05_font_sheet.png", out);
-    font_sheet(path);
+    dt_dialog_t* d = &s.dialog;
+    d->kind = DT_DIALOG_MENU;
+    d->title = "Garage_Door_433.sub";
+    static const char* const items[] = {
+        "Open", "Rename...", "Delete...", "Put under Apps...", "New folder..."};
+    for(d->count = 0; d->count < 5; d->count++) d->item[d->count].label = items[d->count];
+    d->sel = 1;
+    show(&s, "menu");
+
+    d->title = "Delete this file?";
+    strcpy(d->message, "Garage_Door_433.sub");
+    d->item[0].label = "Cancel";
+    d->item[1].label = "Delete";
+    d->count = 2;
+    d->sel = 0;
+    show(&s, "delete");
+
+    d->kind = DT_DIALOG_TEXT;
+    d->title = "Rename to";
+    strcpy(d->text, "Garage_Door_433.sub");
+    d->cursor = 11;
+    show(&s, "rename");
+    strcpy(d->text, "A_name_that_goes_on_for_longer_than_there_is_room_in_the_window.sub");
+    d->cursor = (int)strlen(d->text);
+    show(&s, "rename_long");
+    d->kind = DT_DIALOG_NONE;
+
+    s.settings_open = true;
+    s.setting_sel = DT_SET_DOCK + 1;
+    show(&s, "settings");
+    s.settings_open = false;
+
+    s.focus = DT_FOCUS_MIRROR;
+    show(&s, "mirror");
+    s.frame_orientation = 2;
+    show(&s, "mirror_portrait");
+    s.focus = DT_FOCUS_FLIPPER;
+    show(&s, "flipper_portrait");
+    s.frame_orientation = 1;
+    show(&s, "flipper_upside_down");
+    s.frame_orientation = 0;
+
+    s.locked = true;
+    show(&s, "locked");
+    s.locked = false;
+
+    desktop_set_colours(0x3a9bff, 0);
+    show(&s, "blue");
+    desktop_set_colours(0x000000, 0x9a30ff);
+    show(&s, "dark");
+
+    dt_files_clear(&s.files);
     return 0;
 }

@@ -21,6 +21,8 @@
 #include "gfx.h"
 
 #define SCAN_INTERVAL_MS 33
+/* A new palette means sending every row again: not at every step of a rainbow. */
+#define PALETTE_INTERVAL_MS 500
 #define ROWS_PER_CALL 8
 
 #define MAGIC0 0xA5
@@ -34,6 +36,7 @@
 #define MSG_KEY 0x11
 #define MSG_CLICK 0x12
 #define MSG_WHEEL 0x13
+#define MSG_TEXT 0x14
 
 /* Worst case ROW: header + y + 2 bytes per pixel. */
 static uint8_t out[HDR_LEN + 2 + 2 * GFX_W];
@@ -45,6 +48,8 @@ static uint8_t row_copy[GFX_W];
 
 static bool connected;
 static bool want_hello;
+static uint16_t sent_palette[DT_C_COUNT];
+static TickType_t last_hello;
 static int scan_y = -1; /* -1: idle, waiting for the next scan */
 static TickType_t last_scan;
 static uint16_t frame_seq;
@@ -77,12 +82,14 @@ static void build_hello(void) {
     put16(GFX_H);
     put16(DT_C_COUNT);
     for(int i = 0; i < DT_C_COUNT; i++) {
-        uint16_t c = gfx_palette[i];
+        const uint16_t c = sent_palette[i] = gfx_palette[i];
         uint8_t r = (c >> 11) & 0x1F, g = (c >> 5) & 0x3F, b = c & 0x1F;
         out[out_len++] = (r << 3) | (r >> 2);
         out[out_len++] = (g << 2) | (g >> 4);
         out[out_len++] = (b << 3) | (b >> 2);
     }
+    out[out_len++] = USB_DISPLAY_VERSION;
+    put16(USB_DISPLAY_CAP_TEXT | USB_DISPLAY_CAP_BUTTONS);
     finish();
 }
 
@@ -123,12 +130,16 @@ static bool drain(void) {
     return true;
 }
 
+static void send_everything(void) {
+    want_hello = true;
+    memset(row_valid, 0, sizeof(row_valid));
+}
+
 static void handle_message(uint8_t type, const uint8_t* p, uint16_t len) {
     desktop_input_t in = {0};
     switch(type) {
     case MSG_REFRESH:
-        want_hello = true;
-        memset(row_valid, 0, sizeof(row_valid));
+        send_everything();
         return;
     case MSG_KEY:
         if(len < 2) return;
@@ -141,11 +152,20 @@ static void handle_message(uint8_t type, const uint8_t* p, uint16_t len) {
         in.type = DESKTOP_INPUT_CLICK;
         in.x = p[0] | (p[1] << 8);
         in.y = p[2] | (p[3] << 8);
+        in.button = p[4];
         break;
     case MSG_WHEEL:
         if(len < 1) return;
         in.type = DESKTOP_INPUT_WHEEL;
         in.delta = (int8_t)p[0];
+        break;
+    case MSG_TEXT:
+        if(len < 1 || len > DESKTOP_INPUT_TEXT_MAX) return;
+        in.type = DESKTOP_INPUT_TEXT;
+        for(uint16_t i = 0; i < len; i++) {
+            if(p[i] < 0x20 || p[i] > 0x7E) return;
+            in.text[i] = (char)p[i];
+        }
         break;
     default:
         return;
@@ -185,10 +205,7 @@ void usb_display_service(void) {
         out_len = out_pos = 0;
         rx_len = 0;
         scan_y = -1;
-        if(connected) {
-            want_hello = true;
-            memset(row_valid, 0, sizeof(row_valid));
-        }
+        if(connected) send_everything();
         desktop_task_set_remote(connected);
     }
     if(!connected) return;
@@ -197,13 +214,19 @@ void usb_display_service(void) {
 
     if(!drain()) return;
 
+    const TickType_t now = xTaskGetTickCount();
+    if(!want_hello && now - last_hello >= pdMS_TO_TICKS(PALETTE_INTERVAL_MS) &&
+       memcmp(sent_palette, gfx_palette, sizeof(sent_palette)) != 0) {
+        send_everything();
+        scan_y = -1;
+    }
     if(want_hello) {
         want_hello = false;
+        last_hello = now;
         build_hello();
         if(!drain()) return;
     }
 
-    const TickType_t now = xTaskGetTickCount();
     if(scan_y < 0) {
         if(now - last_scan < pdMS_TO_TICKS(SCAN_INTERVAL_MS)) return;
         last_scan = now;

@@ -14,6 +14,12 @@ HELLO = 0xFF
 CHUNK = 56
 
 EMPTY, PING, STREAM_START, FRAME, INPUT, DISPLAY_START, DISPLAY_STOP = 4, 5, 20, 22, 23, 26, 27
+LIST, LISTED, READ, READ_ANSWER, WRITE, DELETE, MKDIR = 7, 8, 9, 10, 11, 12, 13
+APP_START, STAT, STAT_ANSWER, INFO, INFO_ANSWER, RENAME = 16, 24, 25, 28, 29, 30
+DATETIME, DATETIME_ANSWER, POWER, POWER_ANSWER, ASCII = 35, 36, 44, 45, 100
+IS_LOCKED, LOCK_SUBSCRIBE, LOCK_STATUS = 66, 68, 70
+# command_status
+ERROR_ANY, ERROR_EXIST, ERROR_NOT_EXIST, ERROR_BUSY, ERROR_NOT_EMPTY = 1, 6, 7, 17, 18
 
 
 class LinkLost(Exception):
@@ -67,18 +73,21 @@ def fields(data):
 class Module:
     """The simulated VGM: its link and what it tells about its hardware"""
 
-    def __init__(self, program):
-        ours, theirs = socket.socketpair()
+    def __init__(self, program, link=None):
+        ours, theirs = (link, link) if link else socket.socketpair()
+        self.display, display = socket.socketpair()
         self.errors = tempfile.TemporaryFile()
-        # bash puts the socket on file descriptor 3
+        # bash puts the sockets on file descriptors 3 and 4
         self.process = subprocess.Popen(
-            ["bash", "-c", f'exec "$0" 3<&{theirs.fileno()}', program],
+            ["bash", "-c", f'exec "$0" 3<&{theirs.fileno()} 4<&{display.fileno()}', program],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.errors,
-            pass_fds=[theirs.fileno()],
+            pass_fds=[theirs.fileno(), display.fileno()],
         )
-        theirs.close()
+        if not link:
+            theirs.close()
+        display.close()
         self.link = ours
         self.text = b""
         self.lines = []
@@ -102,13 +111,34 @@ class Module:
                     return line
         raise AssertionError(f"the module did not say {wanted!r}")
 
+    def screen(self):
+        """The texts on the desktop's screen, as (x, y, colour, text)"""
+        self.lines.clear()
+        self.process.stdin.write(b"screen\n")
+        self.process.stdin.flush()
+        texts = []
+        while True:
+            self.read_lines(1)
+            while self.lines:
+                line = self.lines.pop(0)
+                if line == "ok":
+                    return texts
+                if line.startswith("text "):
+                    _, x, y, colour, text = line.split(" ", 4)
+                    texts.append((int(x), int(y), int(colour), text))
+
     def do(self, command):
         self.process.stdin.write(command.encode() + b"\n")
         self.process.stdin.flush()
         return self.expect(("ok", "event"))
 
     def close(self):
+        try:
+            self.link.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.link.close()
+        self.display.close()
         self.process.stdin.close()
         self.process.stdout.close()
         code = self.process.wait(5)
@@ -128,6 +158,8 @@ class Flipper:
         self.knows_coproc = knows_coproc
         self.window = window
         self.refuse_events = set(refuse_events)
+        self.ack_after = 0  # seconds until it confirms a data frame
+        self.patience = 2.0  # seconds it waits for a status; a real one: 0.25
         self.job = 0
         self.connections = 0
         self.stats = {"most unconfirmed": 0, "heartbeats": 0}
@@ -213,6 +245,7 @@ class Flipper:
         elif kind == STATUS:
             self.statuses.append(body[0])
         elif kind == DATA:
+            time.sleep(self.ack_after)
             self.send(frame(STATUS, b"\0"))
             self.rpc += body[1:]
             self.read_rpc()
@@ -231,7 +264,7 @@ class Flipper:
         return ready()
 
     def wait_status(self):
-        self.wait(lambda: self.statuses, "status")
+        self.wait(lambda: self.statuses, "status", self.patience)
         return self.statuses.pop(0)
 
     # -- the session
@@ -267,8 +300,8 @@ class Flipper:
     def start(self):
         """Up to the screen stream, trying again as often as the module calls"""
         for _ in range(6):
-            self.connect()
             try:
+                self.connect()
                 self.wait(lambda: self.streaming, "screen stream", 4)
                 return
             except LinkLost:
@@ -292,6 +325,8 @@ class Flipper:
         while self.rpc_requests:
             message = self.rpc_requests.pop(0)
             command = message.get(1, 0)
+            if self.answer_more(command, message):
+                continue
             self.write_rpc(field(1, command) + field(EMPTY, b""))
             if DISPLAY_START in message:
                 for kind in (0, 1):  # a button is pressed and released
@@ -300,12 +335,21 @@ class Flipper:
             elif STREAM_START in message:
                 self.streaming = True
 
+    def answer_more(self, command, message):
+        """For a test that wants more than an empty answer: true if it gave one"""
+        return False
+
     def write_rpc(self, main):
         data = varint(len(main)) + main
-        for at in range(0, len(data), 64):
-            piece = data[at : at + 64]
-            self.send(frame(DATA, bytes([len(piece)]) + piece))
-            assert self.wait_status() == 0, "data frame refused"
+        # No answer to a request may come in between the pieces.
+        before, self.answering = self.answering, True
+        try:
+            for at in range(0, len(data), 64):
+                piece = data[at : at + 64]
+                self.send(frame(DATA, bytes([len(piece)]) + piece))
+                assert self.wait_status() == 0, "data frame refused"
+        finally:
+            self.answering = before
 
     def send_screen(self, first_byte):
         self.write_rpc(field(FRAME, field(1, bytes([first_byte]) + bytes(1023))))

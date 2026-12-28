@@ -555,8 +555,10 @@ def test_bench(program):
     assert len(levels) == 20000
     trigger = struct.unpack_from("<Q", job(2), 15)[0]
     assert levels[trigger - 1] == 1 and levels[trigger] == 0
+    # The capture can start in the middle of the text: read it where it begins, after a pause.
+    start = bytes(levels).index(b"\1" * 200 + b"\0") + 200
     letters = bytes(
-        sum(levels[trigger + 5 + 10 * (10 * n + bit + 1)] << bit for bit in range(8))
+        sum(levels[start + 5 + 10 * (10 * n + bit + 1)] << bit for bit in range(8))
         for n in range(14)
     )
     assert letters == b"Flipware Bench", letters
@@ -570,9 +572,9 @@ def test_bench(program):
     module.close()
 
 
-def main():
+def main(names):
     program, wanted = sys.argv[1], sys.argv[2:]
-    tests = {n: f for n, f in globals().items() if n.startswith("test_")}
+    tests = {n: f for n, f in names.items() if n.startswith("test_")}
 
     def run(name):
         start = time.monotonic()
@@ -586,7 +588,7 @@ def main():
     # The one that measures time runs alone.
     alone = [name for name in names if name == "test_latency"]
     reports = [run(name) for name in alone]
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(8) as pool:
         for report in pool.map(run, [name for name in names if name not in alone]):
             reports.append(report)
             print(report, flush=True)
@@ -597,4 +599,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(globals()))

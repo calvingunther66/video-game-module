@@ -10,11 +10,16 @@ file(GLOB APP_SOURCES
 	"imu/*.c*"
 	"heatshrink/*.c"
 	"bench/*.c"
+	"desktop/*.c"
 )
 
 add_executable(firmware
 	${APP_SOURCES}
 )
+
+# The desktop cuts names to what fits on the screen, on purpose.
+file(GLOB DESKTOP_SOURCES "desktop/*.c")
+set_property(SOURCE ${DESKTOP_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Wno-format-truncation)
 
 target_compile_definitions(firmware PRIVATE
 	DVI_DEFAULT_SERIAL_CONFIG=${DVI_DEFAULT_SERIAL_CONFIG}
@@ -23,14 +28,6 @@ target_compile_definitions(firmware PRIVATE
 	PICO_USE_MALLOC_MUTEX=0
 	PICO_MALLOC_PANIC=0
 )
-
-# Desktop shell: -DVGM_DESKTOP=ON draws the Flipper Desktop (app/desktop/)
-# on HDMI instead of mirroring the Flipper screen full size.
-if(VGM_DESKTOP)
-	file(GLOB DESKTOP_SOURCES "desktop/*.c")
-	target_sources(firmware PRIVATE ${DESKTOP_SOURCES})
-	target_compile_definitions(firmware PRIVATE VGM_DESKTOP=1)
-endif()
 
 # Link soak test: -DVGM_LINK_PING_TEST=<ms> sends an RPC ping every <ms> while
 # the screen streams (see expansion_flush_outbound in uart.c).
@@ -152,11 +149,7 @@ message(STATUS "FW tag: ${FW_GIT_TAG}")
 
 set_property(SOURCE "cli/cli_command_device_info.cpp" APPEND PROPERTY COMPILE_OPTIONS ${INFO_FLAGS})
 
-if(VGM_DESKTOP)
-	set(FW_NAME "flipware-vgm-desktop")
-else()
-	set(FW_NAME "flipware-vgm")
-endif()
+set(FW_NAME "flipware-vgm")
 set(FW_PATH "${CMAKE_CURRENT_BINARY_DIR}")
 set(FW_NEW_PATH "${FW_PATH}/${FW_NAME}-${FW_VERSION}")
 set(FW_PATH_UF2 "${FW_NEW_PATH}.uf2")

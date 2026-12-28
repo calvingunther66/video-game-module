@@ -1,5 +1,5 @@
-// Boots the real firmware in the rp2040js emulator and uses its logic analyzer
-// port the way PulseView does.
+// Boots the real firmware in the rp2040js emulator, opens its display port the
+// way a viewer does, and uses its logic analyzer port the way PulseView does.
 //   node firmware.mjs firmware.bin bootrom.bin
 import fs from 'node:fs';
 import { CLK_SYS, Vgm } from './vgm.mjs';
@@ -15,6 +15,41 @@ const began = Date.now();
 const state = () => `after ${(vgm.cycles / CLK_SYS).toFixed(3)} s, PC ${vgm.chip.core.PC.toString(16)}`;
 if (!vgm.runUntil(() => usb.ready, 2e8)) throw new Error(`USB did not come up ${state()}`);
 console.log(`ports: ${Object.keys(usb.ports).join(', ')} ${state()}`);
+
+// The display: a hello, every row of the picture, and the end of the frame.
+const display = usb.ports['VGM Display'];
+let stream = [];
+usb.open(display, (data) => stream.push(...data));
+const rows = new Map();
+let palette = [];
+function readDisplay() {
+  while (stream.length >= 5) {
+    if (stream[0] !== 0xa5 || stream[1] !== 0x5a) throw new Error(`out of step ${state()}`);
+    const size = stream[3] | (stream[4] << 8);
+    if (stream.length < 5 + size) return false;
+    const [type, body] = [stream[2], stream.slice(5, 5 + size)];
+    stream = stream.slice(5 + size);
+    if (type === 1) {
+      palette = body.slice(6, 6 + 48);
+      if (size !== 6 + 48 + 3 || body[54] !== 1) throw new Error(`hello: ${body}`);
+    } else if (type === 2) {
+      const row = [];
+      for (let i = 2; i < size; i += 2) for (let n = body[i]; n; n--) row.push(body[i + 1]);
+      rows.set(body[0] | (body[1] << 8), row);
+    } else if (type === 3) return true;
+  }
+  return false;
+}
+let frames = 0;
+if (!vgm.runUntil(() => (frames += readDisplay()) > 1, 1e8)) {
+  throw new Error(`the display shows ${rows.size} rows ${state()}`);
+}
+const width = new Set([...rows.values()].map((row) => row.length));
+if (rows.size !== 240 || width.size !== 1 || !width.has(320)) throw new Error('not a whole picture');
+if (rows.get(4)[2] !== 2) throw new Error('not the desktop'); // DT_C_PANEL, the top bar
+console.log(`display: ${rows.size} rows, accent ${palette.slice(24, 27)} ${state()}`);
+usb.close(display);
+vgm.run(2e6);
 
 const port = usb.ports['VGM Logic'];
 let got = [];

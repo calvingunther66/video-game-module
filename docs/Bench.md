@@ -45,7 +45,7 @@ sigrok-cli -d raspberrypi-pico:conn=/dev/ttyACM2 -c samplerate=1000000 -C D2 --s
 | Rates that are exact | 252 MHz divided by a whole number. Others are off by at most 0.1 %, and jitter by 4 ns |
 | Analog | 12 bits, 0 to 3.3 V, 500 kHz shared between the inputs that are on. No protection and no scaling |
 | Triggers | Level, rising, falling and either edge, on any channel, all at once |
-| Memory | up to 80 KB; less in the desktop variant while it is busy |
+| Memory | up to 80 KB; less while the desktop is busy |
 
 - **Up to 4 MHz** a capture is packed as it comes. It goes on for as long as the computer takes the
   data, and a quiet line costs next to nothing.

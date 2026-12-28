@@ -89,68 +89,45 @@ void gfx_icon(int x, int y, const gfx_icon_t* icon, uint8_t c) {
     }
 }
 
-void gfx_flipper_frame(int x, int y, const uint8_t* frame, int scale, uint8_t on, uint8_t off) {
-    for(int fy = 0; fy < 64; fy++) {
-        const uint8_t* page = &frame[(fy >> 3) * 128];
-        uint8_t mask = (uint8_t)(1u << (fy & 7));
-        for(int sy = 0; sy < scale; sy++) {
-            int py = y + fy * scale + sy;
-            if(py < clip_y0 || py >= clip_y1) continue;
-            uint8_t* dst = &gfx_fb[py * GFX_W];
-            for(int fx = 0; fx < 128; fx++) {
-                uint8_t c = (page[fx] & mask) ? on : off;
-                int px = x + fx * scale;
-                for(int sx = 0; sx < scale; sx++, px++)
-                    if(px >= clip_x0 && px < clip_x1) dst[px] = c;
-            }
-        }
-    }
-}
-
-static inline bool frame_px(const uint8_t* frame, int px, int py) {
-    return frame[(py >> 3) * 128 + px] & (1u << (py & 7));
-}
-
-void gfx_flipper_frame_oriented(
+void gfx_flipper_frame(
     int x,
     int y,
+    int w,
+    int h,
     const uint8_t* frame,
     uint8_t orientation,
-    int scale,
     uint8_t on,
     uint8_t off) {
-    if(orientation == 0) {
-        gfx_flipper_frame(x, y, frame, scale, on, off);
-        return;
-    }
     const bool vertical = orientation >= 2;
     const int lw = vertical ? 64 : 128;
     const int lh = vertical ? 128 : 64;
-    for(int ly = 0; ly < lh; ly++) {
-        for(int sy = 0; sy < scale; sy++) {
-            int py = y + ly * scale + sy;
-            if(py < clip_y0 || py >= clip_y1) continue;
-            uint8_t* dst = &gfx_fb[py * GFX_W];
-            for(int lx = 0; lx < lw; lx++) {
-                /* Inverse of the u8g2 rotations canvas_set_orientation uses:
-                 * 1 = R2 (180), 2 = R3 (270 cw), 3 = R1 (90 cw). */
-                int fx, fy;
-                if(orientation == 1) {
-                    fx = 127 - lx;
-                    fy = 63 - ly;
-                } else if(orientation == 2) {
-                    fx = ly;
-                    fy = 63 - lx;
-                } else {
-                    fx = 127 - ly;
-                    fy = lx;
-                }
-                uint8_t c = frame_px(frame, fx, fy) ? on : off;
-                int px = x + lx * scale;
-                for(int sx = 0; sx < scale; sx++, px++)
-                    if(px >= clip_x0 && px < clip_x1) dst[px] = c;
-            }
+    const uint8_t* drawn = NULL; /* the row above, if it shows the same line */
+    int drawn_line = -1;
+    if(x < clip_x0 || x + w > clip_x1) return; /* no caller needs it cut */
+    for(int j = 0; j < h; j++) {
+        if(y + j < clip_y0 || y + j >= clip_y1) continue;
+        uint8_t* dst = &gfx_fb[(y + j) * GFX_W + x];
+        const int ly = j * lh / h;
+        if(ly == drawn_line) {
+            memcpy(dst, drawn, (size_t)w);
+            continue;
         }
+        int step = 0, lx = 0;
+        for(int i = 0; i < w; i++) {
+            /* Inverse of the u8g2 rotations canvas_set_orientation uses:
+             * 1 = R2 (180), 2 = R3 (270 cw), 3 = R1 (90 cw). */
+            int fx, fy;
+            switch(orientation) {
+            case 0: fx = lx; fy = ly; break;
+            case 1: fx = 127 - lx; fy = 63 - ly; break;
+            case 2: fx = ly; fy = 63 - lx; break;
+            default: fx = 127 - ly; fy = lx; break;
+            }
+            dst[i] = frame[(fy >> 3) * 128 + fx] & (1u << (fy & 7)) ? on : off;
+            for(step += lw; step >= w; step -= w) lx++; /* lx = (i + 1) * lw / w */
+        }
+        drawn = dst;
+        drawn_line = ly;
     }
 }
 

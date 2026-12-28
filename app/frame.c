@@ -1,47 +1,27 @@
+/*
+ * HDMI: core 1 converts the 320x240 8bpp indexed framebuffer that core 0 draws
+ * (gfx_fb, see desktop/) to RGB565, one line at a time, just ahead of the TMDS
+ * encoder. The 640x480 picture doubles every pixel. Everything core 1 touches
+ * lives in SRAM so the scan-out never stalls on XIP flash.
+ */
 #include <dvi.h>
 #include <dvi_serialiser.h>
 #include <common_dvi_pin_configs.h>
-#include <sprite.h>
 #include <pico/multicore.h>
 #include <hardware/vreg.h>
-#include <string.h>
-#include "frame.h"
-
-#ifdef VGM_DESKTOP
 #include "desktop/gfx.h"
-#include "desktop/desktop_task.h"
-#endif
+#include "frame.h"
 
 #define FRAME_WIDTH 320
 #define FRAME_HEIGHT 240
+_Static_assert(GFX_W == FRAME_WIDTH && GFX_H == FRAME_HEIGHT, "framebuffer size");
 
 static struct dvi_inst dvi0;
-static uint16_t framebuf[FRAME_WIDTH * 2];
-
-#define COLOR_BG 0xFC00
-#define COLOR_FG 0x0000
-
-#define COLOR_RED 0xF800
-#define COLOR_GREEN 0x07E0
-#define COLOR_BLUE 0x001F
-
-bool orientation_enable = false;
-uint16_t color_bg = COLOR_BG;
-uint16_t color_fg = COLOR_FG;
 
 // TMDS bit clock 252 MHz
 // DVDD 1.2V (1.1V seems ok too)
 #define VREG_VSEL VREG_VOLTAGE_1_20
 #define DVI_TIMING dvi_timing_640x480p_60hz
-
-typedef struct {
-    frame_t frame;
-    uint8_t orientation;
-} frame_data_t;
-
-static frame_data_t current = {0};
-static frame_data_t next = {0};
-auto_init_mutex(data_mutex);
 
 static __not_in_flash("core1_main") void core1_main() {
     dvi_register_irqs_this_core(&dvi0, DMA_IRQ_0);
@@ -50,103 +30,10 @@ static __not_in_flash("core1_main") void core1_main() {
     __builtin_unreachable();
 }
 
-static inline bool __not_in_flash("is_pixel_set")
-    is_pixel_set(const frame_t* frame, uint8_t x, uint8_t y) {
-    size_t i = (y / 8) * 128;
-    y &= 7;
-    i += x;
-    return (frame->data[i] & (1 << y)) != 0;
-}
+#define LINE_BUFS 4
+static uint16_t linebuf[LINE_BUFS][FRAME_WIDTH];
 
-static void __not_in_flash("buf_set_color_h")
-    buf_set_color_h(uint16_t* buf, size_t x, uint16_t color) {
-    buf[32 + x * 2 + 0] = color;
-    buf[32 + x * 2 + 1] = color;
-}
-
-static void __not_in_flash("buf_set_color_v")
-    buf_set_color_v(uint16_t* buf, size_t x, uint16_t color) {
-    buf[32 + 96 + x + 0] = color;
-}
-
-static void __not_in_flash("fill_scanline_h") fill_scanline_h(uint16_t* buf, uint scanline) {
-    int32_t frame_y = scanline / 3 - 8;
-
-    for(size_t frame_x = 0; frame_x < 128; frame_x++) {
-        uint16_t color = color_bg;
-
-        if(frame_y >= 0 && frame_y < 64) {
-            if(is_pixel_set(&current.frame, frame_x, frame_y)) {
-                color = color_fg;
-            }
-        }
-
-        buf_set_color_h(buf, frame_x, color);
-    }
-}
-
-static void __not_in_flash("fill_scanline_v") fill_scanline_v(uint16_t* buf, uint scanline) {
-    int32_t frame_x = scanline - 50;
-
-    for(size_t frame_y = 0; frame_y < 64; frame_y++) {
-        uint16_t color = color_bg;
-
-        if(frame_x >= 0 && frame_x < 128) {
-            if(is_pixel_set(&current.frame, frame_x, 64 - 1 - frame_y)) {
-                color = color_fg;
-            }
-        }
-
-        buf_set_color_v(buf, frame_y, color);
-    }
-}
-
-static void __attribute__((unused)) __not_in_flash("core1_scanline_callback")
-    core1_scanline_callback() {
-    static uint scanline = 0;
-
-    if(scanline == 0) {
-        if(mutex_try_enter(&data_mutex, NULL)) {
-            memcpy(&current, &next, sizeof(frame_data_t));
-            current.orientation = next.orientation;
-            mutex_exit(&data_mutex);
-        }
-    }
-
-    // Discard any scanline pointers passed back
-    uint16_t* bufptr;
-    while(queue_try_remove_u32(&dvi0.q_colour_free, &bufptr))
-        ;
-
-    // Get a pointer to the next scanline
-    bufptr = framebuf;
-
-    for(size_t i = 0; i <= 32; i++) {
-        framebuf[i] = color_bg;
-        framebuf[FRAME_WIDTH - i] = color_bg;
-    }
-
-    if(orientation_enable && (current.orientation == OrientationVertical ||
-                              current.orientation == OrientationVerticalFlip)) {
-        fill_scanline_v(bufptr, scanline);
-    } else {
-        fill_scanline_h(bufptr, scanline);
-    }
-
-    queue_add_blocking_u32(&dvi0.q_colour_valid, &bufptr);
-
-    scanline = (scanline + 1) % FRAME_HEIGHT;
-}
-
-#ifdef VGM_DESKTOP
-// Desktop shell: core 0 draws a 320x240 8bpp indexed framebuffer (gfx_fb);
-// here core 1 converts one line at a time to RGB565 through gfx_palette just
-// ahead of the TMDS encoder. Everything this touches lives in SRAM so the
-// scan-out never stalls on XIP flash.
-#define DESKTOP_LINE_BUFS 4
-static uint16_t desktop_linebuf[DESKTOP_LINE_BUFS][FRAME_WIDTH];
-
-static void __not_in_flash("desktop_fill_line") desktop_fill_line(uint16_t* dst, uint y) {
+static void __not_in_flash("fill_line") fill_line(uint16_t* dst, uint y) {
     const uint8_t* src = &gfx_fb[y * GFX_W];
     for(uint x = 0; x < FRAME_WIDTH; x += 4) {
         dst[x + 0] = gfx_palette[src[x + 0]];
@@ -156,41 +43,30 @@ static void __not_in_flash("desktop_fill_line") desktop_fill_line(uint16_t* dst,
     }
 }
 
-static void __not_in_flash("core1_scanline_callback_desktop") core1_scanline_callback_desktop() {
+static void __not_in_flash("core1_scanline_callback") core1_scanline_callback() {
     // Lines 0 and 1 were queued by frame_init() before DVI started.
     static uint scanline = 2;
     uint16_t* bufptr;
     while(queue_try_remove_u32(&dvi0.q_colour_free, &bufptr))
         ;
-    bufptr = desktop_linebuf[scanline % DESKTOP_LINE_BUFS];
-    desktop_fill_line(bufptr, scanline);
+    bufptr = linebuf[scanline % LINE_BUFS];
+    fill_line(bufptr, scanline);
     queue_add_blocking_u32(&dvi0.q_colour_valid, &bufptr);
     scanline = (scanline + 1) % FRAME_HEIGHT;
 }
-#endif
 
 void frame_init() {
     dvi0.timing = &DVI_TIMING;
     dvi0.ser_cfg = picodvi_dvi_cfg;
-#ifdef VGM_DESKTOP
-    _Static_assert(GFX_W == FRAME_WIDTH && GFX_H == FRAME_HEIGHT, "desktop size");
-    dvi0.scanline_callback = core1_scanline_callback_desktop;
-    dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
-
-    uint16_t* line0 = desktop_linebuf[0];
-    uint16_t* line1 = desktop_linebuf[1];
-    desktop_fill_line(line0, 0);
-    desktop_fill_line(line1, 1);
-    queue_add_blocking_u32(&dvi0.q_colour_valid, &line0);
-    queue_add_blocking_u32(&dvi0.q_colour_valid, &line1);
-#else
     dvi0.scanline_callback = core1_scanline_callback;
     dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
 
-    // add two scanlines to the scanlines queue
-    queue_add_blocking_u32(&dvi0.q_colour_valid, &framebuf[0]);
-    queue_add_blocking_u32(&dvi0.q_colour_valid, &framebuf[FRAME_WIDTH]);
-#endif
+    uint16_t* line0 = linebuf[0];
+    uint16_t* line1 = linebuf[1];
+    fill_line(line0, 0);
+    fill_line(line1, 1);
+    queue_add_blocking_u32(&dvi0.q_colour_valid, &line0);
+    queue_add_blocking_u32(&dvi0.q_colour_valid, &line1);
 
     multicore_launch_core1(core1_main);
 }
@@ -201,22 +77,4 @@ uint32_t frame_get_clock() {
 
 uint32_t frame_get_voltage() {
     return VREG_VSEL;
-}
-
-void frame_parse_data(uint8_t orientation, const frame_t* frame, uint32_t timeout_ms) {
-#ifdef VGM_DESKTOP
-    (void)timeout_ms;
-    desktop_task_set_flipper_frame(orientation, frame->data);
-    return;
-#endif
-    if(mutex_enter_timeout_ms(&data_mutex, timeout_ms)) {
-        memcpy(&next.frame, frame, sizeof(frame_t));
-        next.orientation = orientation;
-        mutex_exit(&data_mutex);
-    }
-}
-
-void frame_set_color(uint16_t bg, uint16_t fg) {
-    color_bg = bg;
-    color_fg = fg;
 }
