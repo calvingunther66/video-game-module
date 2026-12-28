@@ -112,6 +112,7 @@ static void start(void) {
         .rate = SAMPLES_PER_DIVISION * 1000000u / division_us,
         .retain = true,
     };
+    if(config.rate > BENCH_MAX_RATE_WIDE_HZ) config.rate = BENCH_MAX_RATE_WIDE_HZ;
     const uint32_t rate = bench_engine_real_rate(channels, 0, config.rate);
     // The rate that comes out decides how many samples a division has.
     config.samples = (uint64_t)rate * division_us * BENCH_LIVE_DIVISIONS / 1000000u + 1;

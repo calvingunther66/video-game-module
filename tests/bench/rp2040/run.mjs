@@ -241,5 +241,29 @@ if (!only || only.includes('scope')) {
   );
 }
 
+if (!only || only.includes('screen')) {
+  // 100 kHz on channel 0, 1 MHz on channel 1
+  const square = (cycles, hertz) => Math.floor((cycles * 2 * hertz) / CLK_SYS) & 1;
+  const vgm = boot((cycles) => (square(cycles, 1e5) << 16) | (square(cycles, 1e6) << 17));
+  vgm.job(0x30, 1); // 100 us a division, 1 MHz
+  let seen = 0;
+  vgm.job(0x31, 5); // rising edges of channel 0
+  for (const division of [100, 50, 20, 10, 5, 2, 1]) {
+    const { high, low, frequency, triggered, count } = vgm.picture(seen);
+    seen = count;
+    const whole = high.every((byte, x) => (byte | low[x]) === 0xff);
+    // A period of channel 0 has this many of the 250 points.
+    const period = 250 / division;
+    const start = high.findIndex((byte, x) => x >= 47 && byte & 1);
+    const right = period < 20 || (start >= 49 && start <= 51 && !(high[start - 4] & 1) && !(low[start + 4] & 1));
+    const exact = (division < 5 || Math.abs(frequency[0] - 1e5) < 1500) && (division > 20 || Math.abs(frequency[1] - 1e6) < 15000);
+    check(
+      triggered && whole && right && exact,
+      `big screen: ${division} us a division, ${frequency[0]} and ${frequency[1]} Hz, trigger at ${start}`,
+    );
+    vgm.job(0x31, 3); // half the time or so
+  }
+}
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exit(failures ? 1 : 0);

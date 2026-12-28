@@ -1106,7 +1106,7 @@ static void test_live(void) {
 
     // Triggers put the edge in its place, whatever the time per division.
     CHECK(ASK(1, BenchJobScreenKey, 1, BenchLiveKeyTrigger) == BenchJobOk);
-    for(uint8_t i = 0; i < 6; i++) {
+    for(uint8_t i = 0; i < 9; i++) {
         CHECK(live_wait(2, 2) && picture->triggered);
         const uint16_t t = BENCH_LIVE_TRIGGER;
         for(uint16_t x = 0; x < BENCH_LIVE_POINTS; x++) {

@@ -19,6 +19,7 @@ add_executable(bench_rp2040
     ${VGM}/app/bench/bench_pattern.c
     ${VGM}/app/bench/bench_scope.c
     ${VGM}/app/bench/bench_job.c
+    ${VGM}/app/bench/bench_live.c
     ${VGM}/app/bench/bench_hw_rp2040.c
     ${VGM}/app/bench/bench_gen_rp2040.c
 )

@@ -7,6 +7,7 @@
 
 #include "bench_hw.h"
 #include "bench_job.h"
+#include "bench_live.h"
 #include "bench_runs.h"
 #include "bench_sigrok.h"
 
@@ -30,6 +31,23 @@ void bench_hw_block_free(uint32_t* block) {
 }
 void bench_hw_led_release(bool released) {
     (void)released;
+}
+
+void bench_live_screen(bool open) {
+    (void)open;
+}
+
+// "?" asks for the number of the big screen's picture, "#" for the picture.
+static void send_picture(void) {
+    static uint32_t rate;
+    const BenchLivePicture* picture = bench_live_picture();
+    uart_write_blocking(uart0, picture->high, BENCH_LIVE_POINTS);
+    uart_write_blocking(uart0, picture->low, BENCH_LIVE_POINTS);
+    for(uint8_t i = 0; i < BENCH_LIVE_CHANNELS; i++) {
+        rate = picture->frequency[i];
+        uart_write_blocking(uart0, (const uint8_t*)&rate, 4);
+    }
+    uart_putc_raw(uart0, picture->triggered);
 }
 
 // "=" starts a job as the Flipper sends it: size (two bytes, low one first) and
@@ -62,9 +80,18 @@ int main(void) {
                 run_job();
                 continue;
             }
+            if(byte == '?' && bench_live_is_on()) {
+                uart_putc_raw(uart0, bench_live_picture()->count);
+                continue;
+            }
+            if(byte == '#' && bench_live_is_on()) {
+                send_picture();
+                continue;
+            }
             bench_sigrok_receive(&server, &byte, 1);
         }
         bench_engine_poll();
+        bench_live_poll(to_ms_since_boot(get_absolute_time()), true);
         uint8_t data[256];
         const size_t size = bench_sigrok_transmit(&server, data, sizeof(data));
         for(size_t i = 0; i < size; i++) uart_putc_raw(uart0, data[i]);
