@@ -79,7 +79,7 @@ jobs:
           mkdir debug
           for b in mirror desktop ; do
             cp "build-$b/app/firmware.elf" "debug/$b.elf"
-            cp "build-$b/app/firmware.elf.map" "debug/$b.map"
+            cp "build-$b/firmware.elf.map" "debug/$b.map"
           done
 
       - name: Upload the firmware
