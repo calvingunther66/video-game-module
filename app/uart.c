@@ -545,31 +545,49 @@ static bool expansion_receive_rpc_message(PB_Main* message) {
     return expansion_receive_rpc_message_ex(message, false) == RpcRxOk;
 }
 
+// The encoder hands out a message in pieces of a byte or two. Each frame waits
+// for its ack, so they are sent as few full frames instead.
+typedef struct {
+    uint8_t data[EXPANSION_PROTOCOL_MAX_DATA_SIZE];
+    size_t size;
+} ExpansionRpcOut;
+
+static bool expansion_rpc_out_send(ExpansionRpcOut* out) {
+    if(!out->size) return true;
+    if(!expansion_send_data_request(out->data, out->size)) return false;
+    out->size = 0;
+    // Data frames the Flipper sends meanwhile are acked and queued.
+    return expansion_wait_status();
+}
+
 static bool
     expansion_rpc_encode_callback(pb_ostream_t* stream, const pb_byte_t* data, size_t data_size) {
-    size_t sent_size = 0;
+    ExpansionRpcOut* out = stream->state;
 
-    while(sent_size != data_size) {
-        const size_t current_size = MIN(data_size - sent_size, EXPANSION_PROTOCOL_MAX_DATA_SIZE);
-        if(!expansion_send_data_request(data + sent_size, current_size)) break;
-        // Data frames the Flipper sends meanwhile are acked and queued.
-        if(!expansion_wait_status()) break;
-        sent_size += current_size;
+    while(data_size) {
+        if(out->size == sizeof(out->data) && !expansion_rpc_out_send(out)) return false;
+        const size_t current_size = MIN(data_size, sizeof(out->data) - out->size);
+        memcpy(out->data + out->size, data, current_size);
+        out->size += current_size;
+        data += current_size;
+        data_size -= current_size;
     }
 
-    return (sent_size == data_size);
+    return true;
 }
 
 static bool expansion_send_rpc_message(PB_Main* message) {
+    ExpansionRpcOut out = {.size = 0};
     pb_ostream_t os = {
         .callback = expansion_rpc_encode_callback,
-        .state = NULL,
+        .state = &out,
         .max_size = SIZE_MAX,
         .bytes_written = 0,
         .errmsg = NULL,
     };
 
-    const bool success = pb_encode_ex(&os, &PB_Main_msg, message, PB_ENCODE_DELIMITED);
+    const bool success = pb_encode_ex(&os, &PB_Main_msg, message, PB_ENCODE_DELIMITED) &&
+                         expansion_rpc_out_send(&out);
     pb_release(&PB_Main_msg, message);
     return success;
 }
@@ -819,11 +837,15 @@ static bool expansion_flush_outbound(void) {
         }
     }
 #endif
+    // As soon as something arrived meanwhile, that gets read first: once the
+    // queue for it is full the Flipper waits for an ack, and it gives up on the
+    // link after 250 ms.
     PB_Main* message;
     while(xQueueReceive(link_tx_queue, &message, 0) == pdTRUE) {
         const bool sent = expansion_send_rpc_message(message); // releases the fields
         free(message);
         if(!sent) return false;
+        if(rx_fifo_count) break;
     }
     return true;
 }

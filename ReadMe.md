@@ -51,7 +51,8 @@ the place of the Flipper and of the computer on the USB port. `make -C tools/des
 the desktop's screens and compares them with the pictures in `tools/desktop_preview/golden/`; after a
 change that is meant to be seen, `make -C tools/desktop_preview golden` takes the new ones over.
 `tests/bench/run.sh` tests the logic analyzer, and `tests/bench/rp2040/run.sh build/app/firmware.elf`
-runs the whole firmware in an emulator of the RP2040.
+runs the whole firmware in an emulator of the RP2040. `tests/host/flipware.py` connects the simulated
+module to the real Flipware, which runs in FlipperEmu.
 
 ## Working on it
 

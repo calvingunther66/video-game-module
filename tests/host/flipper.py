@@ -158,6 +158,8 @@ class Flipper:
         self.knows_coproc = knows_coproc
         self.window = window
         self.refuse_events = set(refuse_events)
+        self.ack_after = 0  # seconds until it confirms a data frame
+        self.patience = 2.0  # seconds it waits for a status; a real one: 0.25
         self.job = 0
         self.connections = 0
         self.stats = {"most unconfirmed": 0, "heartbeats": 0}
@@ -243,6 +245,7 @@ class Flipper:
         elif kind == STATUS:
             self.statuses.append(body[0])
         elif kind == DATA:
+            time.sleep(self.ack_after)
             self.send(frame(STATUS, b"\0"))
             self.rpc += body[1:]
             self.read_rpc()
@@ -261,7 +264,7 @@ class Flipper:
         return ready()
 
     def wait_status(self):
-        self.wait(lambda: self.statuses, "status")
+        self.wait(lambda: self.statuses, "status", self.patience)
         return self.statuses.pop(0)
 
     # -- the session

@@ -298,7 +298,8 @@ static void hardware_task(void* unused) {
             if(rx_handler) rx_handler();
         }
         char c;
-        while(read(0, &c, 1) == 1) {
+        ssize_t got;
+        while((got = read(0, &c, 1)) == 1) {
             if(c != '\n') {
                 if(length < sizeof(line) - 1) line[length++] = c;
                 continue;
@@ -307,6 +308,7 @@ static void hardware_task(void* unused) {
             length = 0;
             command(line);
         }
+        if(got == 0) _exit(0);
         vTaskDelay(1);
     }
 }

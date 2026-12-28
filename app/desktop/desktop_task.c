@@ -84,6 +84,7 @@ static dt_files_scan_t scan;
 static bool scan_selects; /* select the entry at the anchor when done */
 static char find[24]; /* what was typed to find a file */
 static TickType_t find_at;
+static bool find_waits; /* it was typed while the folder was on its way */
 
 static file_op_t file_op;
 static char op_path[DT_PATH_MAX]; /* the file that a menu or dialog is about */
@@ -191,6 +192,7 @@ static void open_dir_locked(const char* path, const char* select) {
     state.file_sel = state.file_scroll = 0;
     state.files_loading = true;
     find[0] = 0;
+    find_waits = false;
     const dt_file_t from = {.name = (char*)select, .is_dir = true};
     scan_locked(false, select ? &from : NULL, select != NULL);
 }
@@ -236,6 +238,20 @@ static void load_around_locked(void) {
     }
 }
 
+/* Selects the first entry that starts with what was typed. */
+static void search_locked(void) {
+    const dt_files_t* f = &state.files;
+    for(int i = 0; i < f->count; i++) {
+        if(strncasecmp(f->item[i].name, find, strlen(find)) != 0) continue;
+        state.file_sel = desktop_files_rows(&state) - f->total + f->before + i;
+        load_around_locked();
+        return;
+    }
+    if(f->count == f->total) return;
+    const dt_file_t file = {.name = find};
+    scan_locked(false, &file, true);
+}
+
 static void list_done_locked(void) {
     const bool selects = scan_selects, by_folder = scan.anchor.is_dir;
     const bool out_of_memory = scan.out_of_memory;
@@ -259,6 +275,10 @@ static void list_done_locked(void) {
         state.file_scroll = state.file_sel - desktop_files_visible(&state) / 2;
     }
     load_around_locked();
+    if(find_waits) {
+        find_waits = false;
+        search_locked();
+    }
 }
 
 static void find_file_locked(const char* text) {
@@ -267,18 +287,10 @@ static void find_file_locked(const char* text) {
     find_at = now;
     const size_t n = strlen(find);
     snprintf(find + n, sizeof(find) - n, "%s", text);
-
-    const dt_files_t* f = &state.files;
-    if(state.files_loading) return;
-    for(int i = 0; i < f->count; i++) {
-        if(strncasecmp(f->item[i].name, find, strlen(find)) != 0) continue;
-        state.file_sel = desktop_files_rows(&state) - f->total + f->before + i;
-        load_around_locked();
-        return;
-    }
-    if(f->count == f->total) return;
-    const dt_file_t file = {.name = find};
-    scan_locked(false, &file, true);
+    if(state.files_loading)
+        find_waits = true;
+    else
+        search_locked();
 }
 
 /* ---- settings file ---- */

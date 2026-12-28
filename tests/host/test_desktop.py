@@ -384,6 +384,9 @@ def test_a_folder_of_hundreds(program):
     desk.pump(1.1)  # then it is a new word
     desk.type("Z")
     desk.at("zoo")
+    desk.key(ENTER, BACKSPACE)  # and typed before the folder is there
+    desk.type("f01")
+    desk.at("f0100.sub")
     desk.close()
 
 
@@ -579,6 +582,19 @@ def test_keys_and_typing_on_the_flipper(program):
     desk.close()
 
 
+def test_much_typing_while_the_screen_changes(program):
+    desk = Desk(program, CARD)
+    desk.see("badusb")
+    flipper = desk.flipper
+    flipper.ack_after, flipper.patience = 0.005, 0.25
+    desk.type("y" * 59)
+    for i in range(4):
+        flipper.send_screen(i)
+    desk.until(lambda: len(flipper.typed) == 59, flipper.typed)
+    assert flipper.connections == 1
+    desk.close()
+
+
 def test_mouse_on_the_flipper(program):
     desk = Desk(program, CARD)
     desk.see("badusb")
@@ -653,6 +669,7 @@ def test_locked_without_a_pin(program):
 def test_colours_from_the_flipper(program):
     desk = Desk(program, CARD)
     desk.see("badusb")
+    desk.until(lambda: len(desk.rows) == 240, "no picture yet")
     colour = 1 | 0x12 << 8 | 0xC0 << 16 | 0xFE << 24
     desk.flipper.colours = field(3, colour) + field(4, 0)
     desk.flipper.send_screen()
