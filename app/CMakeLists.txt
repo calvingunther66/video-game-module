@@ -66,6 +66,7 @@ add_definitions(-DPICO_XOSC_STARTUP_DELAY_MULTIPLIER=64)
 
 # create map/bin/hex file etc.
 pico_add_extra_outputs(firmware)
+target_link_options(firmware PRIVATE "LINKER:-Map=$<TARGET_FILE:firmware>.map")
 
 # disable stdio for uart
 pico_enable_stdio_uart(firmware 0)
