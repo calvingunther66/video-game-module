@@ -1,5 +1,6 @@
 #include "fake_hw.h"
 #include "bench_runs.h"
+#include "bench_window.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@ static double now;
 static uint8_t blocks_free = 20, blocks_used;
 static uint32_t latency = 3;
 static bool led_released;
+static int led_users;
 
 static struct {
     bool active, running, triggered, saw_other;
@@ -28,6 +30,20 @@ static struct {
     uint64_t count;
 } adc;
 
+static struct {
+    bool active, loop;
+    BenchPattern plan;
+    uint32_t pins;
+    double start, length; // of one pass, in seconds
+    double cycle;
+    uint32_t step; // the last lookup, times mostly go up
+    double step_start;
+} play;
+static struct {
+    uint32_t frequency;
+    uint16_t duty;
+} pwm[30];
+
 void fake_reset(FakeSignal signal, FakeAnalog analog) {
     signal_at = signal;
     analog_at = analog;
@@ -36,6 +52,8 @@ void fake_reset(FakeSignal signal, FakeAnalog analog) {
     latency = 3;
     memset(&logic, 0, sizeof(logic));
     memset(&adc, 0, sizeof(adc));
+    memset(&play, 0, sizeof(play));
+    memset(pwm, 0, sizeof(pwm));
 }
 double fake_now(void) {
     return now;
@@ -53,6 +71,31 @@ bool fake_led_released(void) {
     return led_released;
 }
 
+// The outside's levels with the generator's on top
+static uint32_t levels_at(double seconds) {
+    uint32_t pins = signal_at(seconds);
+    for(uint8_t pin = 0; pin < 30; pin++) {
+        if(!pwm[pin].frequency) continue;
+        const double phase = seconds * pwm[pin].frequency;
+        const bool high = (phase - (uint64_t)phase) * 1000 < pwm[pin].duty;
+        pins = (pins & ~(1u << pin)) | (uint32_t)high << pin;
+    }
+    if(!play.active || seconds < play.start) return pins;
+    double t = seconds - play.start;
+    if(play.loop) t -= (uint64_t)(t / play.length) * play.length;
+    if(t < play.step_start) play.step = play.step_start = 0;
+    uint32_t word;
+    while(true) {
+        word = play.plan.words[play.step];
+        const double length = ((word >> 16) + BENCH_PATTERN_MIN_CYCLES) * play.cycle;
+        if(t < play.step_start + length || play.step + 1 == play.plan.count) break;
+        play.step++;
+        play.step_start += length;
+    }
+    const uint32_t bits = (word & 0xFFFF) << BENCH_PATTERN_BASE_PIN;
+    return play.plan.open_drain ? pins & ~bits : (pins & ~play.pins) | bits;
+}
+
 static void logic_run(void) {
     if(!logic.running) return;
     const uint32_t per_word = 32 / logic.plan.bits;
@@ -62,7 +105,7 @@ static void logic_run(void) {
         uint32_t word = 0;
         for(uint32_t i = 0; i < per_word; i++) {
             const uint64_t sample = logic.words * per_word + i;
-            const uint32_t pins = signal_at(logic.start + sample / logic.rate);
+            const uint32_t pins = levels_at(logic.start + sample / logic.rate);
             word |= ((pins >> logic.plan.base_pin) & mask) << (i * logic.plan.bits);
             if(logic.plan.trigger && !logic.firing) {
                 const int8_t edge = logic.plan.trigger_edge_pin;
@@ -166,6 +209,9 @@ void bench_hw_adc_stop(void) {
 uint64_t bench_hw_adc_position(void) {
     return adc.count;
 }
+bool bench_hw_adc_active(void) {
+    return adc.active;
+}
 bool bench_hw_adc_lost(void) {
     return false;
 }
@@ -184,5 +230,57 @@ void bench_hw_block_free(uint32_t* block) {
     blocks_used--;
 }
 void bench_hw_led_release(bool released) {
-    led_released = released;
+    led_users += released ? 1 : -1;
+    assert(led_users >= 0);
+    led_released = led_users != 0;
+}
+
+BenchHwError bench_hw_pattern_start(const BenchPattern* pattern, bool loop) {
+    assert(!play.active && pattern->count);
+    memset(&play, 0, sizeof(play));
+    play.active = true;
+    play.loop = loop;
+    play.plan = *pattern;
+    play.pins = bench_channels_to_pins(pattern->channels);
+    play.start = now;
+    play.cycle = pattern->divider / 256.0 / BENCH_CLK_SYS_HZ;
+    for(uint32_t i = 0; i < pattern->count; i++) {
+        play.length += ((pattern->words[i] >> 16) + BENCH_PATTERN_MIN_CYCLES) * play.cycle;
+    }
+    return BenchHwOk;
+}
+void bench_hw_pattern_stop(void) {
+    play.active = false;
+}
+bool bench_hw_pattern_running(void) {
+    return play.active && (play.loop || now < play.start + play.length);
+}
+bool fake_generating(void) {
+    return play.active;
+}
+bool bench_hw_pwm_start(uint8_t pin, uint32_t* frequency, uint16_t duty) {
+    if(pin == 24 || pin == 25 || *frequency < 16) return false;
+    if(pwm[pin ^ 1].frequency && pwm[pin ^ 1].frequency != *frequency) return false;
+    pwm[pin].frequency = *frequency;
+    pwm[pin].duty = duty;
+    return true;
+}
+void bench_hw_pwm_stop(uint8_t pin) {
+    pwm[pin].frequency = 0;
+}
+uint32_t fake_pwm(uint8_t pin, uint16_t* duty) {
+    *duty = pwm[pin].duty;
+    return pwm[pin].frequency;
+}
+static uint8_t patterns;
+uint32_t* bench_hw_pattern_alloc(uint32_t words) {
+    patterns++;
+    return malloc(words * 4);
+}
+void bench_hw_pattern_free(uint32_t* words) {
+    patterns--;
+    free(words);
+}
+uint8_t fake_patterns_in_use(void) {
+    return patterns;
 }

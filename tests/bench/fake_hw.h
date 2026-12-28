@@ -15,3 +15,7 @@ void fake_memory(uint8_t blocks); // blocks there are to allocate
 uint8_t fake_blocks_in_use(void);
 void fake_trigger_latency(uint32_t words); // before the interrupt runs
 bool fake_led_released(void);
+// What the generator drives now, and the frequency a pin has PWM at (0: none)
+bool fake_generating(void);
+uint32_t fake_pwm(uint8_t pin, uint16_t* duty);
+uint8_t fake_patterns_in_use(void);

@@ -1,6 +1,7 @@
 #include "coproc_gpio.h"
 #include "coproc.h"
 #include "led.h"
+#include "bench/bench.h"
 
 #include <hardware/adc.h>
 #include <hardware/gpio.h>
@@ -132,6 +133,7 @@ static uint8_t coproc_gpio_set_mode(uint8_t pin, uint8_t mode) {
 static uint8_t coproc_gpio_adc_read(uint8_t pin, uint16_t* value) {
     static bool adc_ready = false;
     if(!coproc_gpio_pin_has_adc(pin)) return COPROC_GPIO_STATUS_NO_ADC;
+    if(bench_uses_adc()) return COPROC_GPIO_STATUS_BUSY;
 
     if(!adc_ready) {
         adc_init();

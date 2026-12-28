@@ -1,6 +1,8 @@
 #include "bench.h"
 #include "bench_hw.h"
+#include "bench_job.h"
 #include "bench_sigrok.h"
+#include "../coproc.h"
 #include "../led.h"
 
 #include <stdlib.h>
@@ -23,35 +25,21 @@
 
 static SemaphoreHandle_t mutex;
 static TaskHandle_t bench_task_handle;
-static BenchOwner current_owner;
 
-void bench_lock(void) {
+static void bench_lock(void) {
     xSemaphoreTake(mutex, portMAX_DELAY);
 }
 
-bool bench_try_lock(void) {
+static bool bench_try_lock(void) {
     return xSemaphoreTake(mutex, 0) == pdTRUE;
 }
 
-void bench_unlock(void) {
+static void bench_unlock(void) {
     xSemaphoreGive(mutex);
 }
 
-bool bench_take(BenchOwner owner) {
-    if(current_owner != BenchOwnerNone && current_owner != owner) return false;
-    current_owner = owner;
-    return true;
-}
-
-void bench_give(BenchOwner owner) {
-    if(current_owner == owner) current_owner = BenchOwnerNone;
-}
-
-BenchOwner bench_owner(void) {
-    return current_owner;
-}
-
-void bench_kick(void) {
+// Has the bench task poll the engine from now on.
+static void bench_kick(void) {
     xTaskNotifyGive(bench_task_handle);
 }
 
@@ -70,12 +58,16 @@ static void bench_task(void* unused) {
     }
 }
 
+bool bench_uses_adc(void) {
+    return bench_hw_adc_active();
+}
+
 // Memory --------------------------------------------------------------------
 
-uint32_t* bench_hw_block_alloc(void) {
+static void* alloc_with_reserve(size_t size) {
     // Nobody else gets to see the heap without the reserve.
     vTaskSuspendAll();
-    uint32_t* block = malloc(BENCH_BLOCK_SIZE);
+    void* block = malloc(size);
     void* reserve = block ? malloc(HEAP_RESERVE) : NULL;
     if(!reserve) {
         free(block);
@@ -86,20 +78,46 @@ uint32_t* bench_hw_block_alloc(void) {
     return block;
 }
 
+uint32_t* bench_hw_block_alloc(void) {
+    return alloc_with_reserve(BENCH_BLOCK_SIZE);
+}
+
 void bench_hw_block_free(uint32_t* block) {
     free(block);
 }
 
+uint32_t* bench_hw_pattern_alloc(uint32_t words) {
+    return alloc_with_reserve(words * sizeof(uint32_t));
+}
+
+void bench_hw_pattern_free(uint32_t* words) {
+    free(words);
+}
+
 void bench_hw_led_release(bool released) {
-    led_lend(released);
+    static uint8_t users;
+    users += released ? 1 : -1;
+    led_lend(users != 0);
 }
 
 // PulseView -----------------------------------------------------------------
 
 static BenchSigrok server;
 
+// The Flipper app asks several times a second. If it stopped, it is gone, and
+// a computer may have the analyzer.
+#define FLIPPER_GONE_MS 5000
+static TickType_t flipper_last_seen;
+
+static bool flipper_has_it(void) {
+    if(!bench_job_holds()) return false;
+    if(xTaskGetTickCount() - flipper_last_seen < pdMS_TO_TICKS(FLIPPER_GONE_MS)) return true;
+    bench_job_release();
+    return false;
+}
+
 bool bench_usb_service(void) {
-    static bool connected;
+    static bool connected, streaming;
     static uint8_t out[USB_STRETCH];
     static size_t out_size, out_sent;
 
@@ -111,7 +129,6 @@ bool bench_usb_service(void) {
         connected = open;
         out_size = out_sent = 0;
         bench_sigrok_disconnect(&server);
-        bench_give(BenchOwnerUsb);
         if(!open) tud_cdc_n_read_flush(USB_PORT);
     }
     if(!open) {
@@ -119,8 +136,8 @@ bool bench_usb_service(void) {
         return false;
     }
 
-    server.blocked = current_owner != BenchOwnerNone && current_owner != BenchOwnerUsb;
     while(tud_cdc_n_available(USB_PORT)) {
+        server.blocked = flipper_has_it();
         uint8_t in[64];
         const uint32_t size = tud_cdc_n_read(USB_PORT, in, sizeof(in));
         if(memchr(in, '*', size)) out_size = out_sent = 0; // start afresh
@@ -140,23 +157,34 @@ bool bench_usb_service(void) {
     }
     tud_cdc_n_write_flush(USB_PORT);
 
-    const bool streaming = bench_sigrok_is_streaming(&server);
-    if(streaming) {
-        if(current_owner != BenchOwnerUsb) {
-            bench_take(BenchOwnerUsb);
-            bench_kick();
-        }
-    } else {
-        bench_give(BenchOwnerUsb);
-    }
+    if(bench_sigrok_is_streaming(&server) && !streaming) bench_kick();
+    streaming = bench_sigrok_is_streaming(&server);
     bench_unlock();
     return out_sent < out_size;
+}
+
+// The Flipper ---------------------------------------------------------------
+
+static bool bench_coproc_run(
+    const uint8_t* in,
+    size_t in_size,
+    uint8_t* out,
+    size_t out_cap,
+    size_t* out_size) {
+    bench_lock();
+    flipper_last_seen = xTaskGetTickCount();
+    const bool ok =
+        bench_job_run(in, in_size, out, out_cap, out_size, bench_sigrok_is_streaming(&server));
+    if(bench_engine_is_active()) bench_kick();
+    bench_unlock();
+    return ok;
 }
 
 void bench_init(void) {
     mutex = xSemaphoreCreateMutex();
     configASSERT(mutex);
     bench_sigrok_init(&server);
+    coproc_register_task(COPROC_TASK_BENCH, bench_coproc_run);
     const BaseType_t status = xTaskCreate(
         bench_task, "bench", BENCH_TASK_STACK_WORDS, NULL, BENCH_TASK_PRIORITY, &bench_task_handle);
     configASSERT(status == pdPASS);
