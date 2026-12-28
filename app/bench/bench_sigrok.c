@@ -122,7 +122,7 @@ static void start(BenchSigrok* server, bool triggered) {
     server->bytes = 0;
     server->compact = !server->analog && !(server->channels & ~0xFu);
     server->slice_size = slice_size(server->channels, server->analog);
-    const bool ok = !bench_engine_is_active() && bench_engine_start(&config) == BenchErrorNone;
+    const bool ok = !server->blocked && bench_engine_start(&config) == BenchErrorNone;
     server->streaming = ok;
     if(!ok) reply(server, "!");
     memset(&server->trigger, 0, sizeof(server->trigger));
@@ -133,7 +133,7 @@ static void check_rate(BenchSigrok* server, const char* text) {
     if(!parse_number(text, &server->rate)) return;
     // The driver logs what follows the failure, and it must stay below 30
     // characters.
-    if(bench_engine_is_active()) {
+    if(server->blocked) {
         reply(server, "!Bench is in use on Flipper");
     } else if(!bench_engine_real_rate(server->channels, server->analog, server->rate)) {
         reply(server, server->analog ? "!Too fast, turn off A inputs" : "!Rate not possible");

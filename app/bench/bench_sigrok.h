@@ -36,6 +36,8 @@
 #include "bench_engine.h"
 
 typedef struct {
+    bool blocked; // somebody else has the hardware: refuse to start
+
     // Settings, from the commands
     char line[24];
     uint8_t line_length;

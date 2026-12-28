@@ -9,6 +9,7 @@
 #ifdef VGM_DESKTOP
 #include "desktop/usb_display.h"
 #endif
+#include "bench/bench.h"
 #include "usb_descriptors.h"
 
 #include <string.h>
@@ -224,7 +225,13 @@ static void usb_hid_task(void* unused_arg) {
         // Same task as tud_task(): TinyUSB here has no OS locking.
         usb_display_service();
 #endif
-        vTaskDelay(pdMS_TO_TICKS(1));
+        // While captured data waits for the computer, only make room for other
+        // tasks: a delay would cost most of the speed of the port.
+        if(bench_usb_service()) {
+            taskYIELD();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
     }
 }
 

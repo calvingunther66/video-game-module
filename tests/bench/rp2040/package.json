@@ -1,0 +1,8 @@
+{
+  "name": "vgm-bench-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "rp2040js": "1.4.4"
+  }
+}

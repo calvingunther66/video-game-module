@@ -55,6 +55,22 @@ export class Vgm {
       });
     }
 
+    // Core 1 is not emulated; it only draws the picture. Echo what
+    // multicore_launch_core1() says to it, as the boot ROM there would.
+    const { sio } = this.chip;
+    const fromCore1 = [];
+    const read = sio.readUint32.bind(sio);
+    const write = sio.writeUint32.bind(sio);
+    sio.readUint32 = (offset) => {
+      if (offset === 0x50) return 2 | (fromCore1.length ? 1 : 0);
+      if (offset === 0x58) return fromCore1.shift() ?? 0;
+      return read(offset);
+    };
+    sio.writeUint32 = (offset, value) => {
+      if (offset === 0x54) fromCore1.push(value);
+      else if (offset !== 0x50) write(offset, value);
+    };
+
     const adc = this.chip.adc;
     Object.defineProperty(adc, 'activeChannel', {
       get: () => (adc.cs >> 12) & 7,

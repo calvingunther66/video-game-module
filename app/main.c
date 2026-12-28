@@ -17,6 +17,7 @@
 #include "usb_hid.h"
 #include "bitmaps.h"
 #include "coproc.h"
+#include "bench/bench.h"
 #ifdef VGM_DESKTOP
 #include "desktop/desktop_task.h"
 #endif
@@ -47,6 +48,7 @@ static void init() {
     usb_init();
     uart_protocol_init();
     coproc_init();
+    bench_init();
 
     led_red(false);
 }
