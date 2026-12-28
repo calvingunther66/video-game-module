@@ -1,8 +1,9 @@
 #!/bin/sh
-# Host tests: the link and coprocessor code (app/uart.c, app/coproc*.c) runs as
-# a Linux program on FreeRTOS's POSIX port, with the hardware simulated, and a
-# script plays the Flipper on the other end of the UART.
-#   tests/host/run.sh [test name...]
+# Host tests: the link, coprocessor and desktop code (app/uart.c, app/coproc*.c,
+# app/desktop/) runs as a Linux program on FreeRTOS's POSIX port, with the
+# hardware simulated, and a script plays the Flipper on the other end of the
+# UART and the computer on the display port.
+#   tests/host/run.sh [link|desktop [test name...]]
 set -eu
 here="$(cd "$(dirname "$0")" && pwd -P)"
 root="$(cd "$here/../.." && pwd -P)"
@@ -16,4 +17,14 @@ if ! { cmake -S "$here/sim" -B "$build" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 &&
     cat "$build.log"
     exit 1
 fi
-exec python3 "$here/test_link.py" "$build/vgm_sim" "$@"
+if [ $# -gt 0 ] ; then
+    suite="$1"
+    shift
+    exec python3 "$here/test_$suite.py" "$build/vgm_sim" "$@"
+fi
+failed=0
+for suite in link desktop ; do
+    echo "== $suite"
+    python3 "$here/test_$suite.py" "$build/vgm_sim" || failed=1
+done
+exit "$failed"

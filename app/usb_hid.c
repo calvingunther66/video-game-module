@@ -6,9 +6,7 @@
 // tud_task() may hand it reports. The others put them in a queue.
 
 #include "usb_hid.h"
-#ifdef VGM_DESKTOP
 #include "desktop/usb_display.h"
-#endif
 #include "usb_descriptors.h"
 
 #include <string.h>
@@ -220,10 +218,8 @@ static void usb_hid_task(void* unused_arg) {
     for(;;) {
         tud_task();
         hid_service();
-#ifdef VGM_DESKTOP
         // Same task as tud_task(): TinyUSB here has no OS locking.
         usb_display_service();
-#endif
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }

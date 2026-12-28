@@ -13,9 +13,6 @@
 #include <pb_common.h>
 #include <pb_encode.h>
 #include <pb_decode.h>
-#include <flipperzero-protobuf/flipper.pb.h>
-
-#include "frame.h"
 #include "led_state.h"
 #include "bitmaps.h"
 #include "expansion_protocol.h"
@@ -61,15 +58,15 @@
 #define EXPANSION_MODULE_BUFFER_SIZE (1024)
 // How often a quiet link checks whether we have a request to send.
 #define EXPANSION_MODULE_RX_SLICE_MS (5UL)
-#define EXPANSION_MODULE_TX_QUEUE_LEN (16)
+// Requests are pointers. Typed text is a request per character.
+#define EXPANSION_MODULE_TX_QUEUE_LEN (64)
 
 static StreamBufferHandle_t stream;
 static PB_Main rpc_message;
-static PB_Main tx_message;
 static QueueHandle_t link_tx_queue;
 static volatile bool link_up;
 static LinkListener link_listener;
-static uint32_t link_list_command_id; // outstanding storage list, 0 if none
+static bool peer_is_flipware;
 
 static bool link_has_outbound(void);
 
@@ -587,11 +584,6 @@ static inline bool expansion_is_input_rpc_response(const PB_Main* message) {
            message->which_content == PB_Main_gui_send_input_event_request_tag;
 }
 
-static inline bool expansion_is_screen_frame_rpc_response(const PB_Main* message) {
-    return message->command_id == 0 && message->command_status == PB_CommandStatus_OK &&
-           message->which_content == PB_Main_gui_screen_frame_tag;
-}
-
 // Main states
 
 static bool expansion_wait_ready() {
@@ -637,15 +629,21 @@ static bool expansion_start_rpc() {
     return success;
 }
 
+// Any task may ask for one.
 static uint32_t expansion_get_next_command_id() {
     static uint32_t command_id;
-    while(++command_id == 0)
-        ;
-    return command_id;
+    taskENTER_CRITICAL();
+    if(++command_id == 0) command_id++;
+    const uint32_t id = command_id;
+    taskEXIT_CRITICAL();
+    return id;
 }
 
-static bool expansion_start_virtual_display() {
+// The splash screen, on the Flipper and here. *shown stays false if the Flipper
+// refuses, which it does while it is locked with a PIN. False if the link is lost.
+static bool expansion_start_virtual_display(bool* shown) {
     bool success = false;
+    *shown = false;
 
     rpc_message.command_id = expansion_get_next_command_id();
     rpc_message.command_status = PB_CommandStatus_OK;
@@ -670,20 +668,17 @@ static bool expansion_start_virtual_display() {
     do {
         if(!expansion_send_rpc_message(&rpc_message)) break;
         if(!expansion_receive_rpc_message(&rpc_message)) break;
+        success = true;
         if(!expansion_is_success_rpc_response(&rpc_message)) break;
+        *shown = true;
 
         // Show the same picture on display
         uint8_t* frame_buffer = calloc(FLIPPER_BITMAP_SIZE, sizeof(uint8_t));
-
+        if(!frame_buffer) break;
         bitmap_xbm_to_screen_frame(
             frame_buffer, bitmap_splash_screen, FLIPPER_SCREEN_WIDTH, FLIPPER_SCREEN_HEIGHT);
-        frame_parse_data(
-            OrientationHorizontal,
-            (const frame_t*)frame_buffer,
-            pdMS_TO_TICKS(EXPANSION_MODULE_TIMEOUT_MS));
-
+        if(link_listener.on_picture) link_listener.on_picture(frame_buffer);
         free(frame_buffer);
-        success = true;
     } while(false);
 
     pb_release(&PB_Main_msg, &rpc_message);
@@ -776,79 +771,37 @@ static bool link_has_outbound(void) {
     return link_tx_queue && uxQueueMessagesWaiting(link_tx_queue) > 0;
 }
 
-bool uart_link_submit(const LinkRequest* request) {
-    if(!link_tx_queue || !link_up) return false;
-    return xQueueSend(link_tx_queue, request, 0) == pdTRUE;
+static void link_message_free(PB_Main* message) {
+    pb_release(&PB_Main_msg, message);
+    free(message);
 }
 
-bool uart_link_is_up(void) {
-    return link_up;
+uint32_t uart_link_send(PB_Main* message) {
+    if(!message) return 0;
+    const uint32_t id = expansion_get_next_command_id();
+    message->command_id = id;
+    message->command_status = PB_CommandStatus_OK;
+    if(!link_up || xQueueSend(link_tx_queue, &message, 0) != pdTRUE) {
+        link_message_free(message);
+        return 0;
+    }
+    uart_link_kick();
+    return id;
 }
 
-void uart_link_set_listener(LinkListener listener) {
-    link_listener = listener;
+void uart_link_set_listener(const LinkListener* listener) {
+    link_listener = *listener;
 }
 
-static void link_emit(const LinkEvent* event) {
-    if(link_listener) link_listener(event);
+static void link_drop_outbound(void) {
+    PB_Main* message;
+    while(xQueueReceive(link_tx_queue, &message, 0) == pdTRUE) link_message_free(message);
 }
 
 static void link_set_up(bool up) {
     if(link_up == up) return;
     link_up = up;
-    const LinkEvent event = {.type = up ? LinkEventUp : LinkEventDown};
-    link_emit(&event);
-}
-
-__attribute__((weak)) void uart_link_on_screen_frame(uint8_t orientation, const uint8_t* data) {
-    frame_parse_data(
-        orientation, (const frame_t*)data, pdMS_TO_TICKS(EXPANSION_MODULE_TIMEOUT_MS));
-}
-
-static bool expansion_send_request(const LinkRequest* request) {
-    memset(&tx_message, 0, sizeof(tx_message));
-    tx_message.command_id = expansion_get_next_command_id();
-    tx_message.command_status = PB_CommandStatus_OK;
-    tx_message.has_next = false;
-
-    switch(request->type) {
-    case LinkRequestPing:
-        tx_message.which_content = PB_Main_system_ping_request_tag;
-        break;
-    case LinkRequestInput:
-        tx_message.which_content = PB_Main_gui_send_input_event_request_tag;
-        tx_message.content.gui_send_input_event_request.key = request->input.key;
-        tx_message.content.gui_send_input_event_request.type = request->input.type;
-        break;
-    case LinkRequestDateTime:
-        tx_message.which_content = PB_Main_system_get_datetime_request_tag;
-        break;
-    case LinkRequestPowerInfo:
-        tx_message.which_content = PB_Main_system_power_info_request_tag;
-        break;
-    case LinkRequestStorageList:
-        tx_message.which_content = PB_Main_storage_list_request_tag;
-        // pb_release() in expansion_send_rpc_message() frees pointer fields
-        tx_message.content.storage_list_request.path = strdup(request->path);
-        if(!tx_message.content.storage_list_request.path) return true; // drop
-        link_list_command_id = tx_message.command_id;
-        break;
-    case LinkRequestAppStart:
-        tx_message.which_content = PB_Main_app_start_request_tag;
-        tx_message.content.app_start_request.name = strdup(request->app.name);
-        tx_message.content.app_start_request.args = strdup(request->app.args);
-        if(!tx_message.content.app_start_request.name ||
-           !tx_message.content.app_start_request.args) {
-            free(tx_message.content.app_start_request.name);
-            free(tx_message.content.app_start_request.args);
-            return true; // drop
-        }
-        break;
-    default:
-        return true; // unknown: drop
-    }
-
-    return expansion_send_rpc_message(&tx_message);
+    if(link_listener.on_state) link_listener.on_state(up, peer_is_flipware);
 }
 
 static bool expansion_flush_outbound(void) {
@@ -856,79 +809,23 @@ static bool expansion_flush_outbound(void) {
 #ifdef VGM_LINK_PING_TEST
     if(ping_due()) {
         ping_last = xTaskGetTickCount();
-        const LinkRequest ping = {.type = LinkRequestPing};
-        if(!expansion_send_request(&ping)) return false;
+        PB_Main ping = {
+            .command_id = expansion_get_next_command_id(),
+            .which_content = PB_Main_system_ping_request_tag,
+        };
+        if(!expansion_send_rpc_message(&ping)) return false;
         if(++ping_sent % 100 == 0) {
             printf("link ping: sent %lu ok %lu bad %lu\n", ping_sent, ping_ok, ping_bad);
         }
     }
 #endif
-    LinkRequest request;
-    while(xQueueReceive(link_tx_queue, &request, 0) == pdTRUE) {
-        if(!expansion_send_request(&request)) return false;
+    PB_Main* message;
+    while(xQueueReceive(link_tx_queue, &message, 0) == pdTRUE) {
+        const bool sent = expansion_send_rpc_message(message); // releases the fields
+        free(message);
+        if(!sent) return false;
     }
     return true;
-}
-
-// Answers to our requests arrive interleaved with screen frames.
-static void expansion_handle_command_response(const PB_Main* message) {
-#ifdef VGM_LINK_PING_TEST
-    if(message->which_content == PB_Main_system_ping_response_tag &&
-       message->command_status == PB_CommandStatus_OK) {
-        ping_ok++;
-        return;
-    } else if(message->which_content == PB_Main_system_ping_response_tag) {
-        ping_bad++;
-        return;
-    }
-#endif
-    LinkEvent event;
-    if(message->command_id == link_list_command_id) {
-        if(message->command_status != PB_CommandStatus_OK) {
-            event.type = LinkEventListError;
-            link_emit(&event);
-            link_list_command_id = 0;
-            return;
-        }
-        if(message->which_content == PB_Main_storage_list_response_tag) {
-            const PB_Storage_ListResponse* list = &message->content.storage_list_response;
-            for(pb_size_t i = 0; i < list->file_count; i++) {
-                event.type = LinkEventListEntry;
-                event.entry.name = list->file[i].name ? list->file[i].name : "";
-                event.entry.is_dir = list->file[i].type == PB_Storage_File_FileType_DIR;
-                event.entry.size = list->file[i].size;
-                link_emit(&event);
-            }
-        }
-        if(!message->has_next) {
-            event.type = LinkEventListDone;
-            link_emit(&event);
-            link_list_command_id = 0;
-        }
-        return;
-    }
-
-    if(message->command_status != PB_CommandStatus_OK) {
-        printf("rpc: command %lu failed: %d\n", message->command_id, message->command_status);
-        return;
-    }
-
-    if(message->which_content == PB_Main_system_get_datetime_response_tag &&
-       message->content.system_get_datetime_response.has_datetime) {
-        event.type = LinkEventDateTime;
-        event.datetime.hour = message->content.system_get_datetime_response.datetime.hour;
-        event.datetime.minute = message->content.system_get_datetime_response.datetime.minute;
-        link_emit(&event);
-    } else if(
-        message->which_content == PB_Main_system_power_info_response_tag &&
-        message->content.system_power_info_response.key) {
-        event.type = LinkEventPower;
-        event.power.key = message->content.system_power_info_response.key;
-        event.power.value = message->content.system_power_info_response.value ?
-                                message->content.system_power_info_response.value :
-                                "";
-        link_emit(&event);
-    }
 }
 
 static void expansion_process_screen_streaming() {
@@ -939,17 +836,14 @@ static void expansion_process_screen_streaming() {
         if(result == RpcRxInterrupted) continue;
         if(result != RpcRxOk) break;
 
-        if(expansion_is_screen_frame_rpc_response(&rpc_message)) {
-            // Display frame
-            const PB_Gui_ScreenOrientation orientation =
-                rpc_message.content.gui_screen_frame.orientation;
-            const pb_byte_t* data = rpc_message.content.gui_screen_frame.data->bytes;
-
-            uart_link_on_screen_frame(orientation, data);
-        } else if(rpc_message.command_id != 0) {
-            expansion_handle_command_response(&rpc_message);
+#ifdef VGM_LINK_PING_TEST
+        if(rpc_message.which_content == PB_Main_system_ping_response_tag) {
+            if(rpc_message.command_status == PB_CommandStatus_OK) ping_ok++;
+            else ping_bad++;
         }
-        // Anything else unsolicited is ignored rather than dropping the link.
+#endif
+        // Anything unknown is ignored rather than dropping the link.
+        if(link_listener.on_message) link_listener.on_message(&rpc_message);
 
         pb_release(&PB_Main_msg, &rpc_message);
     }
@@ -963,7 +857,7 @@ static void uart_task(void* unused_arg) {
     // init stream buffer
     stream = xStreamBufferCreate(EXPANSION_MODULE_BUFFER_SIZE, 1);
     assert(stream != NULL);
-    link_tx_queue = xQueueCreate(EXPANSION_MODULE_TX_QUEUE_LEN, sizeof(LinkRequest));
+    link_tx_queue = xQueueCreate(EXPANSION_MODULE_TX_QUEUE_LEN, sizeof(PB_Main*));
     assert(link_tx_queue != NULL);
 
     // init uart 0
@@ -999,8 +893,8 @@ static void uart_task(void* unused_arg) {
         link_set_up(false);
         coproc_link_reset();
         coproc_rx.active = false;
-        link_list_command_id = 0;
-        xQueueReset(link_tx_queue);
+        link_drop_outbound();
+        peer_is_flipware = false;
         rx_fifo_reset();
 
         // leds: activate waiting state
@@ -1025,6 +919,7 @@ static void uart_task(void* unused_arg) {
                 continue;
             }
             hello_failures = 0;
+            peer_is_flipware = true;
         }
         // start rpc
         if(!expansion_start_rpc()) continue;
@@ -1034,13 +929,15 @@ static void uart_task(void* unused_arg) {
 
         if(!splash_screen_shown) {
             // start virtual display
-            if(!expansion_start_virtual_display()) continue;
-            // wait for button press
-            if(!expansion_wait_input()) continue;
-            // stop virtual display
-            if(!expansion_stop_virtual_display()) continue;
-
-            splash_screen_shown = true;
+            bool shown;
+            if(!expansion_start_virtual_display(&shown)) continue;
+            if(shown) {
+                // wait for button press
+                if(!expansion_wait_input()) continue;
+                // stop virtual display
+                if(!expansion_stop_virtual_display()) continue;
+            }
+            splash_screen_shown = shown;
         }
         // start screen streaming
         if(!expansion_start_screen_streaming()) continue;

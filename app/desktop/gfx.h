@@ -51,23 +51,19 @@ void gfx_dither_rect(int x, int y, int w, int h, uint8_t c);
 void gfx_icon(int x, int y, const gfx_icon_t* icon, uint8_t c);
 
 /*
- * Blits a Flipper screen frame (128x64, 8 pages x 128 columns, bit 0 = top
- * row of each page) at integer scale.
+ * Draws a Flipper screen frame w x h pixels large. The frame is always the raw
+ * 128x64 panel buffer (8 pages x 128 columns, bit 0 = top row of each page);
+ * the rotation of the Flipper's canvas is undone. orientation is
+ * PB_Gui_ScreenOrientation: 0 horizontal, 1 horizontal flip, 2 vertical,
+ * 3 vertical flip. A vertical picture is 64 wide by 128 tall.
  */
-void gfx_flipper_frame(int x, int y, const uint8_t* frame, int scale, uint8_t on, uint8_t off);
-
-/*
- * Same, but undoes the Flipper canvas rotation first. The frame is always
- * the raw 128x64 panel buffer; orientation is PB_Gui_ScreenOrientation
- * (0 horizontal, 1 horizontal flip, 2 vertical, 3 vertical flip). Vertical
- * frames come out 64 wide by 128 tall.
- */
-void gfx_flipper_frame_oriented(
+void gfx_flipper_frame(
     int x,
     int y,
+    int w,
+    int h,
     const uint8_t* frame,
     uint8_t orientation,
-    int scale,
     uint8_t on,
     uint8_t off);
 
