@@ -16,6 +16,7 @@
 #include "usb.h"
 #include "usb_hid.h"
 #include "coproc.h"
+#include "bench/bench.h"
 #include "desktop/desktop_task.h"
 
 static void init() {
@@ -42,6 +43,7 @@ static void init() {
     usb_init();
     uart_protocol_init();
     coproc_init();
+    bench_init();
 
     led_red(false);
 }

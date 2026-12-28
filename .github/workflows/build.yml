@@ -1,8 +1,8 @@
 name: Build
 
 # Builds the RP2040 firmware for every pull request and every push to
-# `flipware`, and keeps the .uf2 files as artifacts. A tag `v<VERSION>` also
-# makes a *draft* release with the .uf2 files and their SHA-256 sums; a
+# `flipware`, and keeps the .uf2 file as an artifact. A tag `v<VERSION>` also
+# makes a *draft* release with the .uf2 file and its SHA-256 sum; a
 # maintainer publishes it by hand and then pins it in Flipware's
 # .github/workflow_data/vgm_tag.txt.
 on:
@@ -54,33 +54,25 @@ jobs:
 
       - name: Build
         run: |
-          build() { # directory, CMake options...
-            dir="$1" ; shift
-            cmake -S . -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"
-            cmake --build "$dir"
-            arm-none-eabi-size "$dir/app/firmware.elf"
-          }
-          build build-mirror
-          build build-desktop -DVGM_DESKTOP=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build
+          arm-none-eabi-size build/app/firmware.elf
 
       - name: Collect the files
         run: |
           mkdir dist
-          cp build-mirror/app/flipware-vgm-*.uf2 build-desktop/app/flipware-vgm-*.uf2 dist/
+          cp build/app/flipware-vgm-*.uf2 dist/
           (cd dist && sha256sum -- *.uf2 > SHA256SUMS)
           {
             echo "### Firmware"
             echo '```'
             cat dist/SHA256SUMS
-            arm-none-eabi-size build-mirror/app/firmware.elf build-desktop/app/firmware.elf
+            arm-none-eabi-size build/app/firmware.elf
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           mkdir debug
-          for b in mirror desktop ; do
-            cp "build-$b/app/firmware.elf" "debug/$b.elf"
-            cp "build-$b/firmware.elf.map" "debug/$b.map"
-          done
+          cp build/app/firmware.elf build/firmware.elf.map debug/
 
       - name: Upload the firmware
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -109,13 +101,46 @@ jobs:
           sudo apt-get install -y --no-install-recommends protobuf-compiler python3-protobuf
       - name: Run the host tests
         run: tests/host/run.sh
-      - name: Render the desktop previews
+      - name: Run the Bench tests
+        run: tests/bench/run.sh
+      - name: Compare the desktop with its golden pictures
         run: make -C tools/desktop_preview
+      - name: Upload what the desktop looks like now
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-pictures
+          path: tools/desktop_preview/out/*.png
+          if-no-files-found: ignore
+
+  emulator:
+    name: Emulated RP2040
+    needs: firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Get the Pico SDK
+        run: git submodule update --init --depth 1 lib/pico_sdk
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib
+      - name: Get the firmware
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: flipware-vgm-debug
+          path: debug
+      - name: Run it
+        run: tests/bench/rp2040/run.sh debug/firmware.elf
 
   release:
     name: Draft release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [firmware, host-tests]
+    needs: [firmware, host-tests, emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

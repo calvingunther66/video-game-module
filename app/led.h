@@ -24,6 +24,12 @@ void led_disable(void);
 */
 void led_release_pin(uint8_t pin);
 
+/**
+ * Turn the LED off and its pins into inputs, so that they can be measured, and
+ * back again. Pins that were released are not touched
+*/
+void led_lend(bool lent);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1312,11 +1312,8 @@ void desktop_task_init(void) {
 
     input_queue = xQueueCreate(INPUT_QUEUE_LEN, sizeof(desktop_input_t));
     configASSERT(input_queue);
-    // configUSE_MUTEXES is 0 in this firmware; a binary semaphore works as a
-    // lock between equal-priority tasks.
-    lock = xSemaphoreCreateBinary();
+    lock = xSemaphoreCreateMutex();
     configASSERT(lock);
-    xSemaphoreGive(lock);
     static const LinkListener listener = {
         .on_state = on_link_state,
         .on_message = on_link_message,

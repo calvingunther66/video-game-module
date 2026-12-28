@@ -10,7 +10,10 @@ screen over HDMI, and adds:
   can send events back.
 - **Bus expander:** the module's breakout pins (GPIO 16, 17 and 21 to 29) are usable from the Flipper.
 - **Keyboard and mouse:** the Flipper can type and point through the module's own USB-C port.
-- **Desktop (preview):** a desktop on HDMI, streamed to a computer over USB as well.
+- **Logic analyzer:** the breakout pins show up in PulseView over USB-C, up to 126 MHz, with four slow
+  analog inputs. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
+- **Desktop:** the Flipper's screen beside a file manager for its SD card and its apps, on HDMI and in
+  a window on a computer, whose keyboard and mouse work it. See [docs/Desktop.md](docs/Desktop.md).
 
 It also works on a Flipper with another firmware, as a screen mirror.
 
@@ -41,12 +44,14 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_M
 cmake --build build    # build/app/flipware-vgm-<version>.uf2
 ```
 
-`-DVGM_DESKTOP=ON` builds the desktop variant.
-
 ## Tests
 
-`tests/host/run.sh` runs the link and coprocessor code on your computer, with a script in the
-Flipper's place. `make -C tools/desktop_preview` renders the desktop to PNG files.
+`tests/host/run.sh` runs the link, coprocessor and desktop code on your computer, with a script in
+the place of the Flipper and of the computer on the USB port. `make -C tools/desktop_preview` draws
+the desktop's screens and compares them with the pictures in `tools/desktop_preview/golden/`; after a
+change that is meant to be seen, `make -C tools/desktop_preview golden` takes the new ones over.
+`tests/bench/run.sh` tests the logic analyzer, and `tests/bench/rp2040/run.sh build/app/firmware.elf`
+runs the whole firmware in an emulator of the RP2040.
 
 ## Working on it
 
