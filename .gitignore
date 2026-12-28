@@ -53,3 +53,4 @@ tools/desktop_preview/preview.dSYM/
 tools/desktop_preview/out/
 
 __pycache__/
+tests/bench/rp2040/node_modules/

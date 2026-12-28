@@ -9,6 +9,7 @@ file(GLOB APP_SOURCES
 	"cli/*.c*"
 	"imu/*.c*"
 	"heatshrink/*.c"
+	"bench/*.c"
 )
 
 add_executable(firmware
@@ -17,6 +18,10 @@ add_executable(firmware
 
 target_compile_definitions(firmware PRIVATE
 	DVI_DEFAULT_SERIAL_CONFIG=${DVI_DEFAULT_SERIAL_CONFIG}
+	# malloc_lock.c guards the heap, and running out of it is for the caller
+	# to deal with: Bench takes what memory there is.
+	PICO_USE_MALLOC_MUTEX=0
+	PICO_MALLOC_PANIC=0
 )
 
 # Desktop shell: -DVGM_DESKTOP=ON draws the Flipper Desktop (app/desktop/)
@@ -46,6 +51,8 @@ target_link_libraries(firmware
 	pico_multicore
 	pico_util
 	hardware_spi
+	hardware_dma
+	hardware_pio
 	hardware_adc
 	libdvi
 	libsprite
