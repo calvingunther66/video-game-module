@@ -107,6 +107,13 @@ uint32_t bench_engine_memory(void) {
     return BENCH_MAX_BLOCKS * BENCH_BLOCK_SIZE;
 }
 
+// The ADC's ring wraps by address, so its length must be one of these.
+static uint8_t power_of_two(uint8_t blocks) {
+    uint8_t power = 1;
+    while(power * 2 <= blocks && power < 16) power *= 2;
+    return power;
+}
+
 static uint32_t per_word(void) {
     return 32u / engine.window.bits;
 }
@@ -160,6 +167,7 @@ static bool blocks_take(uint8_t wanted, uint8_t needed) {
 static BenchHwError logic_start(bool finite, bool trigger, uint64_t post) {
     const BenchTrigger* t = &engine.config.trigger;
     BenchHwLogic plan = {
+        .pins = bench_channels_to_pins(engine.config.channels),
         .base_pin = engine.window.base_pin,
         .bits = engine.window.bits,
         .blocks = engine.blocks,
@@ -225,7 +233,7 @@ BenchError bench_engine_start(const BenchConfig* config) {
         bench_window_init(&engine.window, c->channels);
         if(c->analog) {
             engine.raw_blocks = 2;
-            engine.adc_blocks = blocks - 4;
+            engine.adc_blocks = power_of_two(blocks - 4);
         } else if(c->rate > BENCH_LIVE_RATE_HZ && (trigger || c->retain)) {
             engine.mode = ModeBurst;
             engine.raw_blocks = blocks - 1;
@@ -250,7 +258,7 @@ BenchError bench_engine_start(const BenchConfig* config) {
         const uint64_t raw_samples = (uint64_t)raw_capacity() * per_word();
         finite = !trigger && c->samples && c->samples <= raw_samples;
     } else {
-        engine.adc_blocks = blocks - 1;
+        engine.adc_blocks = power_of_two(blocks - 1);
     }
     if(c->analog && c->pre > analog_capacity() / count_bits(c->analog) / 2) {
         c->pre = analog_capacity() / count_bits(c->analog) / 2;

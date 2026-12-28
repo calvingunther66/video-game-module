@@ -15,7 +15,8 @@ typedef enum {
 } BenchHwError;
 
 typedef struct {
-    uint8_t base_pin;
+    uint32_t pins; // GPIO mask of the captured channels
+    uint8_t base_pin; // first pin of the window that is sampled
     uint8_t bits; // per sample
     uint32_t divider; // clk_sys cycles per PIO cycle, times 256
     uint8_t cycles; // PIO cycles per sample: 1 or 32
@@ -45,7 +46,7 @@ typedef struct {
     uint8_t inputs; // mask of GPIO 26-29
     uint32_t divider; // ADC clock cycles per conversion, times 256
     uint32_t* const* blocks; // two conversions a word, first in the low half
-    uint8_t block_count;
+    uint8_t block_count; // a power of two, 16 at most
 } BenchHwAdc;
 
 BenchHwError bench_hw_adc_start(const BenchHwAdc* plan);

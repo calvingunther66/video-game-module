@@ -278,7 +278,7 @@ static size_t put_run(
             if((server->channels >> i) & 0x7F) next[size++] = 0x80 | ((run->value >> i) & 0x7F);
         }
         uint8_t input = 0;
-        for(uint8_t mask = server->analog; mask; mask &= mask - 1, input++) {
+        for(uint8_t mask = server->analog; mask && input < BENCH_ANALOG; mask &= mask - 1, input++) {
             next[size++] = 0x80 | (analog[input] & 0x7F);
             next[size++] = 0x80 | (analog[input] >> 7);
         }
