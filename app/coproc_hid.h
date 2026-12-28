@@ -5,6 +5,8 @@
  * Job payload: records of [u8 type][u16 len LE][payload], back to back.
  * Result: one status byte, 0 when every record was carried out.
  * A record of a type that isn't known here is skipped by its length.
+ * With a CoprocHidCmdLeds record in the job, a second byte has the computer's
+ * keyboard lights.
  *
  * Must stay in sync with CoprocHidCmd in Flipware's
  * applications/services/coproc/coproc.h. The desktop sends the same records
@@ -24,6 +26,7 @@ typedef enum {
     CoprocHidCmdReleaseAll = 0x08, // none
     CoprocHidCmdConsumerRelease = 0x09, // u16 LE HID consumer usage
     CoprocHidCmdStatus = 0x0A, // none; the job fails unless a computer has set the USB port up
+    CoprocHidCmdLeds = 0x0B, // none; adds a byte to the result: bit 0 Num, 1 Caps, 2 Scroll Lock
 } CoprocHidCmdType;
 
 bool coproc_hid_run(

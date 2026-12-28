@@ -25,6 +25,7 @@ bool usb_hid_mouse_click(uint8_t b, bool down) { return tell("button", b, down);
 bool usb_hid_mouse_scroll(int8_t d) { return tell("scroll", d, 0); }
 bool usb_hid_release_all(void) { held = 0; return tell("release-all", 0, 0); }
 void usb_hid_release_held(void) { if(held > 0) usb_hid_release_all(); }
+uint8_t usb_hid_leds(void) { return 0x05; }
 bool usb_hid_flush(void) { return sim_usb_plugged; }
 
 // The "VGM Display" port is a socket, file descriptor 4.

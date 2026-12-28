@@ -40,6 +40,10 @@ bool usb_hid_release_all(void);
 // The same, but only if something is held.
 void usb_hid_release_held(void);
 
+// The lights of the keyboard, as the computer last set them: bit 0 Num Lock,
+// 1 Caps Lock, 2 Scroll Lock.
+uint8_t usb_hid_leds(void);
+
 // Waits until the computer has taken every queued report. False if it stopped
 // taking them.
 bool usb_hid_flush(void);

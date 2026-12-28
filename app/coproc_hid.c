@@ -24,6 +24,7 @@ static bool run_record(uint8_t type, const uint8_t* payload, uint16_t len) {
     case CoprocHidCmdReleaseAll:
         return len == 0 && usb_hid_release_all();
     case CoprocHidCmdStatus:
+    case CoprocHidCmdLeds:
         return len == 0 && usb_hid_ready();
     default:
         return true; // not ours, skipped by its length
@@ -40,6 +41,7 @@ bool coproc_hid_run(
     size_t* out_size) {
     if(out_cap < 1) return false;
     bool all_ok = true;
+    bool leds = false;
     size_t offset = 0;
 
     while(offset < in_size) {
@@ -54,6 +56,7 @@ bool coproc_hid_run(
             all_ok = false;
             break;
         }
+        if(type == CoprocHidCmdLeds) leds = true;
         if(!run_record(type, in + offset, len)) all_ok = false;
         offset += len;
     }
@@ -64,5 +67,9 @@ bool coproc_hid_run(
 
     out[0] = all_ok ? 0 : 1;
     *out_size = 1;
+    if(leds && out_cap > 1) {
+        out[1] = usb_hid_leds();
+        *out_size = 2;
+    }
     return true;
 }
