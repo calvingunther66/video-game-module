@@ -74,6 +74,7 @@ The VGM Bench app drives the module over the expansion link, with the jobs in
   desktop: ten divisions of 1 us to 100 ms, a rising or falling trigger, frequency and duty. The
   Flipper is the remote control. In the viewer, the arrow keys change time and pin, Enter the
   trigger, Space holds the picture and Esc closes it; a click chooses a pin, the wheel the time.
+  It closes when the Flipper is taken off.
 
 There is one analyzer. While PulseView captures, the app is told that it is in use, and the other way
 round. The big screen waits for both. The generator can run in both cases, so PulseView can look at what the Flipper sends.

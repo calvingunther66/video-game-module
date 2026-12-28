@@ -13,6 +13,10 @@
 // Before the scheduler starts, after coproc_init().
 void bench_init(void);
 
+// The Flipper is gone: closes the big screen, which only it can open and which
+// nobody could close without a keyboard.
+void bench_link_reset(void);
+
 // The ADC is sampling for a capture or the scope.
 bool bench_uses_adc(void);
 

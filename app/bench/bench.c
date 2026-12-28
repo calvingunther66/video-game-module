@@ -222,6 +222,10 @@ void bench_close_live(void) {
     bench_unlock();
 }
 
+void bench_link_reset(void) {
+    bench_close_live();
+}
+
 void bench_init(void) {
     mutex = xSemaphoreCreateMutex();
     configASSERT(mutex);

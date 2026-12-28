@@ -51,6 +51,10 @@ void bench_close_live(void) {
     xTaskResumeAll();
 }
 
+void bench_link_reset(void) {
+    bench_close_live();
+}
+
 void sim_bench_init(void) {
     demo_signal_init();
     fake_reset(demo_pins, demo_analog);

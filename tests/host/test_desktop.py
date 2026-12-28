@@ -750,6 +750,12 @@ def test_pins_on_the_big_screen(program):
     desk.see("VGM Bench")
     assert job(0x30, 0) == 0
     desk.see("Files  /ext", "badusb")
+    # It doesn't stay without the Flipper: on HDMI nobody could close it.
+    assert job(0x30, 1) == 0
+    desk.see("VGM Bench")
+    desk.flipper.start()
+    desk.flipper.send_screen()
+    desk.see("Files  /ext", "badusb")
     desk.close()
 
 
