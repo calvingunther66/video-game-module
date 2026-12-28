@@ -6,6 +6,8 @@
  * There is one analyzer. Whoever starts a capture has it until the capture was
  * read or dropped; the other one is refused.
  */
+#include "bench_live.h"
+
 #include <stdbool.h>
 
 // Before the scheduler starts, after coproc_init().
@@ -17,3 +19,9 @@ bool bench_uses_adc(void);
 // Runs on the USB task, which TinyUSB must not be called outside of. Returns
 // true while there is data to send, so that the task comes back at once.
 bool bench_usb_service(void);
+
+// For bench_screen.c, on the desktop's task: bench_live.h with the lock held
+void bench_copy_live(BenchLivePicture* picture);
+bool bench_press_live(uint8_t key);
+void bench_select_live(uint8_t channel);
+void bench_close_live(void);

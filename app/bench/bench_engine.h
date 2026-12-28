@@ -22,6 +22,7 @@ typedef struct {
     uint32_t rate; // samples per second
     uint64_t samples; // wanted, history included; 0 = until stopped
     uint64_t pre; // of these, up to this many from before the trigger
+    bool fill; // no trigger before there are that many
     BenchTrigger trigger;
     // Keep everything so that it can be read again (Flipper), rather than
     // giving memory back as it is read (PulseView).

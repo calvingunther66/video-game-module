@@ -256,6 +256,26 @@ static const desktop_view_t test_view = {
     .refresh_ms = 50,
 };
 
+// Another view's words are seen too.
+void __real_desktop_view_open(const desktop_view_t* wanted);
+static void (*render_other)(void);
+static void render_and_look(void) {
+    drawing[0] = 0;
+    render_other();
+    taskENTER_CRITICAL();
+    strcpy(drawn, drawing);
+    taskEXIT_CRITICAL();
+}
+void __wrap_desktop_view_open(const desktop_view_t* wanted) {
+    static desktop_view_t seen;
+    if(wanted) {
+        seen = *wanted;
+        render_other = wanted->render;
+        seen.render = render_and_look;
+    }
+    __real_desktop_view_open(wanted ? &seen : NULL);
+}
+
 // The program ---------------------------------------------------------------
 
 static void command(const char* line) {

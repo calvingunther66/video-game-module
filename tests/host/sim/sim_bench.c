@@ -5,6 +5,7 @@
 #include "bench_engine.h"
 #include "bench_hw.h"
 #include "bench_job.h"
+#include "bench_live.h"
 #include "coproc.h"
 #include "demo_signal.h"
 #include "fake_hw.h"
@@ -24,6 +25,32 @@ bool bench_uses_adc(void) {
     return bench_hw_adc_active();
 }
 
+// What bench.c does for the big screen
+void bench_copy_live(BenchLivePicture* picture) {
+    vTaskSuspendAll();
+    *picture = *bench_live_picture();
+    xTaskResumeAll();
+}
+
+bool bench_press_live(uint8_t key) {
+    vTaskSuspendAll();
+    const bool used = bench_live_key(key);
+    xTaskResumeAll();
+    return used;
+}
+
+void bench_select_live(uint8_t channel) {
+    vTaskSuspendAll();
+    bench_live_select(channel);
+    xTaskResumeAll();
+}
+
+void bench_close_live(void) {
+    vTaskSuspendAll();
+    bench_live_show(false);
+    xTaskResumeAll();
+}
+
 void sim_bench_init(void) {
     demo_signal_init();
     fake_reset(demo_pins, demo_analog);
@@ -40,5 +67,8 @@ void sim_bench_tick(void) {
     vTaskSuspendAll();
     fake_advance(passed);
     bench_engine_poll();
+    if(bench_live_is_on()) {
+        bench_live_poll(xTaskGetTickCount() * portTICK_PERIOD_MS, !bench_job_holds());
+    }
     xTaskResumeAll();
 }

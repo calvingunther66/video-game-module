@@ -107,12 +107,13 @@ static void logic_run(void) {
             const uint64_t sample = logic.words * per_word + i;
             const uint32_t pins = levels_at(logic.start + sample / logic.rate);
             word |= ((pins >> logic.plan.base_pin) & mask) << (i * logic.plan.bits);
-            if(logic.plan.trigger && !logic.firing) {
+            const double watched = sample / logic.rate * 1e6 - logic.plan.trigger_after_us;
+            if(logic.plan.trigger && !logic.firing && watched >= 0) {
                 const int8_t edge = logic.plan.trigger_edge_pin;
                 const bool any = edge >= 0 && !(logic.plan.trigger_pins & (1u << edge));
                 bool levels = (pins & logic.plan.trigger_pins) == logic.plan.trigger_levels;
                 static uint32_t first_level;
-                if(sample == 0) first_level = pins;
+                if(watched * logic.rate < 1e6) first_level = pins;
                 if(edge >= 0) {
                     const uint32_t bit = 1u << edge;
                     const uint32_t want = any ? ~first_level & bit : logic.plan.trigger_levels & bit;

@@ -136,7 +136,7 @@ size_t bench_scan_feed(BenchScan* scan, const uint32_t* words, size_t count) {
             scan->raw = raw;
             if(!scan->started || value != scan->value) {
                 scan_flush(scan);
-                if(scan->state == BenchScanSeek &&
+                if(scan->state == BenchScanSeek && (!scan->fill || scan->index >= scan->pre) &&
                    bench_trigger_match(&scan->trigger, scan->started, scan->value, value)) {
                     scan_fire(scan);
                 }

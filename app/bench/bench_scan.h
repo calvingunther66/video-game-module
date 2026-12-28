@@ -17,6 +17,7 @@ typedef struct {
     BenchRuns* runs;
     BenchTrigger trigger;
     uint64_t pre; // samples to keep from before the trigger
+    bool fill; // no trigger before there are that many
     uint64_t total; // samples to end up with, 0 = no limit
     BenchScanState state;
 
