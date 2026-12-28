@@ -7,6 +7,7 @@
  *   wire A B        pins A and B are connected
  *   adc N RAW       the raw sample that an ADC pin reads
  *   usb 0|1         a computer is plugged into the VGM's USB-C port
+ *   serial HEX      these bytes come in on the bus expander's UART
  *   event T N       coproc_event_send(): task T, N counted bytes
  */
 #include "sim_hw.h"
@@ -28,10 +29,12 @@
 #include <FreeRTOS.h>
 #include <task.h>
 
+void sim_bus_serial(const char* hex);
+
 #define LINK_FD 3
 #define PINS    30
 
-static void say(const char* text) {
+void sim_say(const char* text) {
     // Not stdio: a task switched out inside it would keep its lock.
     const ssize_t n = write(1, text, strlen(text));
     (void)n;
@@ -66,7 +69,7 @@ void uart_set_baudrate(uart_inst_t* uart, uint baud) {
     (void)uart;
     char line[32];
     snprintf(line, sizeof(line), "baud %u\n", baud);
-    say(line);
+    sim_say(line);
 }
 bool uart_is_readable(uart_inst_t* uart) {
     (void)uart;
@@ -172,7 +175,7 @@ void frame_parse_data(uint8_t orientation, const frame_t* frame, uint32_t timeou
     (void)timeout_ms;
     char line[32];
     snprintf(line, sizeof(line), "frame %u %u\n", orientation, frame->data[0]);
-    say(line);
+    sim_say(line);
 }
 
 // The program ---------------------------------------------------------------
@@ -192,13 +195,15 @@ static void command(const char* line) {
         pins[a].adc = (uint16_t)b;
     } else if(sscanf(line, "usb %d", &a) == 1) {
         sim_usb_plugged = a != 0;
+    } else if(!strncmp(line, "serial ", 7)) {
+        sim_bus_serial(line + 7);
     } else if(sscanf(line, "event %d %d", &a, &b) == 2) {
         static uint8_t data[COPROC_MAX_MESSAGE_SIZE];
         for(int i = 0; i < b; i++) data[i] = (uint8_t)i;
-        say(coproc_event_send((uint8_t)a, data, (size_t)b) ? "event sent\n" : "event dropped\n");
+        sim_say(coproc_event_send((uint8_t)a, data, (size_t)b) ? "event sent\n" : "event dropped\n");
         return;
     }
-    say("ok\n");
+    sim_say("ok\n");
 }
 
 // Stands in for the interrupts: every tick it looks for bytes and commands.

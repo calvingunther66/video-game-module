@@ -1,5 +1,6 @@
 #include "coproc_gpio.h"
 #include "coproc.h"
+#include "coproc_bus.h"
 #include "led.h"
 #include "bench/bench.h"
 
@@ -104,6 +105,7 @@ static bool coproc_gpio_pin_has_adc(uint8_t pin) {
 static uint8_t coproc_gpio_set_mode(uint8_t pin, uint8_t mode) {
     if(mode > COPROC_GPIO_MODE_PULL_DOWN) return COPROC_GPIO_STATUS_BAD_ARG;
 
+    coproc_bus_release_pin(pin);
     coproc_gpio_claim(pin);
     // gpio_init() hands the pin to SIO as an input driving low, which also
     // undoes a previous adc_gpio_init() (that one turns the digital input off).
@@ -139,6 +141,7 @@ static uint8_t coproc_gpio_adc_read(uint8_t pin, uint16_t* value) {
         adc_init();
         adc_ready = true;
     }
+    coproc_bus_release_pin(pin);
     // Analog mode: digital input and pulls off. A later MODE op turns the
     // pin back into a digital one.
     adc_gpio_init(pin);

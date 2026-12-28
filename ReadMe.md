@@ -8,7 +8,8 @@ screen over HDMI, and adds:
 
 - **Coprocessor:** the Flipper can hand jobs to the module over the expansion link, and the module
   can send events back.
-- **Bus expander:** the module's breakout pins (GPIO 16, 17 and 21 to 29) are usable from the Flipper.
+- **Bus expander:** the module's breakout pins (GPIO 16, 17 and 21 to 29) are usable from the Flipper:
+  as inputs, outputs and analog inputs, and for PWM, I2C, SPI and a UART. 3.3 V only.
 - **Keyboard and mouse:** the Flipper can type and point through the module's own USB-C port.
 - **Bench:** the breakout pins as a logic analyzer for PulseView over USB-C, up to 126 MHz, and as an
   analyzer, slow scope and signal generator for the Flipper. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
@@ -49,7 +50,8 @@ cmake --build build    # build/app/flipware-vgm-<version>.uf2
 
 `tests/host/run.sh` runs the link and coprocessor code on your computer, with a script in the
 Flipper's place. `tests/bench/run.sh` and `tests/bench/rp2040/run.sh build/app/firmware.elf` test the
-logic analyzer, the second one in an emulator of the RP2040. `make -C tools/desktop_preview` renders the desktop to PNG files.
+logic analyzer, the second one in an emulator of the RP2040, where `tests/bus/run.sh` checks the bus
+expander's signals. `make -C tools/desktop_preview` renders the desktop to PNG files.
 
 ## Working on it
 

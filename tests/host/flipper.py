@@ -246,14 +246,16 @@ class Flipper:
                 self.read_bytes(0.05)
             self.buffer = b""
             self.send(frame(HEARTBEAT))
-            while True:
-                # It may have called again before the heartbeat got there.
-                self.buffer = self.buffer.lstrip(b"\xf0")
-                got = self.next_frame()
-                if got:
-                    break
-                assert time.monotonic() < end, "no baud rate request"
-                self.read_bytes(0.05)
+            try:
+                while True:
+                    # It may have called again before the heartbeat got there.
+                    self.buffer = self.buffer.lstrip(b"\xf0")
+                    if got := self.next_frame():
+                        break
+                    assert time.monotonic() < end, "no baud rate request"
+                    self.read_bytes(0.05)
+            except LinkLost:
+                got = [None]  # the end of what it sent before it called
             if got[0] != BAUD:
                 continue
             self.baud = struct.unpack("<I", got[1])[0]

@@ -55,6 +55,8 @@ target_link_libraries(firmware
 	hardware_pio
 	hardware_pwm
 	hardware_adc
+	hardware_i2c
+	hardware_pwm
 	libdvi
 	libsprite
 	FreeRTOS
