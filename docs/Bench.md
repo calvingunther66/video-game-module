@@ -41,7 +41,7 @@ sigrok-cli -d raspberrypi-pico:conn=/dev/ttyACM2 -c samplerate=1000000 -C D2 --s
 
 | | |
 |---|---|
-| Logic rate | 200 Hz to 126 MHz; 63 MHz when a channel above D9 is used |
+| Logic rate | 200 Hz to 126 MHz; 63 MHz when the pins are more than eight apart, as GPIO 16 and 26 are |
 | Rates that are exact | 252 MHz divided by a whole number. Others are off by at most 0.1 %, and jitter by 4 ns |
 | Analog | 12 bits, 0 to 3.3 V, 500 kHz shared between the inputs that are on. No protection and no scaling |
 | Triggers | Level, rising, falling and either edge, on any channel, all at once |
