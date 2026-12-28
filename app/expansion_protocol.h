@@ -100,7 +100,8 @@ typedef enum {
  * @brief Coprocessor job frame flag bits.
  */
 typedef enum {
-    /** @brief Set on a job request chunk (Flipper -> module), clear on a result chunk (module -> Flipper). */
+    /** @brief Set on a job request chunk (Flipper -> module), clear on a result chunk
+     * (module -> Flipper). Set by the module, it marks an event, which gets no result. */
     ExpansionFrameCoprocFlagRequest = (1 << 0),
     /** @brief Set on the first chunk of a job message. */
     ExpansionFrameCoprocFlagFirst = (1 << 1),
@@ -109,6 +110,15 @@ typedef enum {
     /** @brief Set on a result chunk to indicate the job failed; payload (if any) is undefined. */
     ExpansionFrameCoprocFlagError = (1 << 3),
 } ExpansionFrameCoprocFlag;
+
+/**
+ * @brief Coprocessor window field of the flags byte (protocol v2).
+ *
+ * The upper four bits of a job request's flags say how many chunks of its
+ * result the sender takes before it has confirmed them. 0 means one at a time,
+ * which is also what a version 1 peer sends.
+ */
+#define EXPANSION_PROTOCOL_COPROC_WINDOW_SHIFT (4U)
 
 /**
  * @brief Maximum coprocessor job payload size per frame, in bytes.
@@ -315,7 +325,8 @@ static inline bool expansion_frame_get_remaining_size(
             // Malformed frame or garbage input
             return false;
         } else {
-            content_size = offsetof(ExpansionFrameCoproc, payload) + frame->content.coproc.payload_len;
+            content_size =
+                offsetof(ExpansionFrameCoproc, payload) + frame->content.coproc.payload_len;
         }
         break;
     default:
@@ -422,11 +433,17 @@ static inline ExpansionProtocolStatus expansion_protocol_encode(
         return ExpansionProtocolStatusErrorFormat;
     }
 
-    const ExpansionFrameChecksum checksum =
-        expansion_protocol_get_checksum((const uint8_t*)frame, encoded_size);
+    uint8_t buffer[sizeof(ExpansionFrame) + sizeof(ExpansionFrameChecksum)];
+    const uint8_t* frame_bytes = (const uint8_t*)frame;
+    ExpansionFrameChecksum checksum = 0;
+    for(size_t i = 0; i < encoded_size; i++) {
+        buffer[i] = frame_bytes[i];
+        checksum ^= frame_bytes[i];
+    }
+    buffer[encoded_size] = checksum;
 
-    if((send((const uint8_t*)frame, encoded_size, context) != encoded_size) ||
-       (send(&checksum, sizeof(checksum), context) != sizeof(checksum))) {
+    const size_t total_size = encoded_size + sizeof(checksum);
+    if(send(buffer, total_size, context) != total_size) {
         return ExpansionProtocolStatusErrorCommunication;
     } else {
         return ExpansionProtocolStatusOk;

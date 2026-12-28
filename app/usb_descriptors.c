@@ -70,6 +70,7 @@ const uint8_t* tud_descriptor_device_cb(void) {
 static const uint8_t usbd_desc_hid_report[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(REPORT_ID_KEYBOARD)),
     TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(REPORT_ID_MOUSE)),
+    TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(REPORT_ID_CONSUMER)),
 };
 
 const uint8_t* tud_hid_descriptor_report_cb(uint8_t instance) {
@@ -123,7 +124,7 @@ static const uint8_t usbd_desc_cfg[CONFIG_TOTAL_LEN] = {
         sizeof(usbd_desc_hid_report),
         EPNUM_HID,
         CFG_TUD_HID_EP_BUFSIZE,
-        5),
+        1),
 
     // Second CDC: desktop display stream (silent in non-desktop builds).
     TUD_CDC_DESCRIPTOR(

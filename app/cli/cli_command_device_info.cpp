@@ -6,6 +6,7 @@ void cli_device_info(Cli* cli, std::string& args) {
     char id[len];
     pico_get_unique_board_id_string(id, len);
     cli_printf(cli, "flash_id: %s" EOL, id);
+    cli_printf(cli, "fw_version: %s" EOL, FW_VERSION);
     cli_printf(cli, "fw_build_date: %s" EOL, FW_BUILD_DATE);
     cli_printf(cli, "fw_git_commit: %s" EOL, FW_GIT_COMMIT);
     cli_printf(cli, "fw_git_branch: %s" EOL, FW_GIT_BRANCH);

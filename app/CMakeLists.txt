@@ -111,6 +111,22 @@ if ("${FW_GIT_TAG}" STREQUAL "")
 	set(FW_GIT_TAG "none")
 endif()
 
+# The version comes from the VERSION file, not from a tag: the hello message
+# to the Flipper carries it (see app/coproc_hello.c), and a release's tag has
+# to match it (.github/workflows/build.yml checks that).
+file(READ "${CMAKE_SOURCE_DIR}/VERSION" FW_VERSION)
+string(STRIP "${FW_VERSION}" FW_VERSION)
+if(NOT FW_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+	message(FATAL_ERROR "VERSION must be MAJOR.MINOR.PATCH, got '${FW_VERSION}'")
+endif()
+target_compile_definitions(firmware PRIVATE
+	FW_VERSION="${FW_VERSION}"
+	FW_VERSION_MAJOR=${CMAKE_MATCH_1}
+	FW_VERSION_MINOR=${CMAKE_MATCH_2}
+	FW_VERSION_PATCH=${CMAKE_MATCH_3}
+)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/VERSION")
+
 set(INFO_FLAGS
     -DFW_BUILD_DATE="${FW_BUILD_DATE}"
     -DFW_GIT_COMMIT="${FW_GIT_COMMIT}"
@@ -119,6 +135,7 @@ set(INFO_FLAGS
 )
 
 message(STATUS "Build date: ${FW_BUILD_DATE}")
+message(STATUS "FW version: ${FW_VERSION}")
 message(STATUS "FW commit: ${FW_GIT_COMMIT}")
 message(STATUS "FW branch: ${FW_GIT_BRANCH}")
 message(STATUS "FW tag: ${FW_GIT_TAG}")
@@ -126,12 +143,12 @@ message(STATUS "FW tag: ${FW_GIT_TAG}")
 set_property(SOURCE "cli/cli_command_device_info.cpp" APPEND PROPERTY COMPILE_OPTIONS ${INFO_FLAGS})
 
 if(VGM_DESKTOP)
-	set(FW_NAME "vgm-fw-desktop")
+	set(FW_NAME "flipware-vgm-desktop")
 else()
-	set(FW_NAME "vgm-fw")
+	set(FW_NAME "flipware-vgm")
 endif()
 set(FW_PATH "${CMAKE_CURRENT_BINARY_DIR}")
-set(FW_NEW_PATH "${FW_PATH}/${FW_NAME}-${FW_GIT_TAG}")
+set(FW_NEW_PATH "${FW_PATH}/${FW_NAME}-${FW_VERSION}")
 set(FW_PATH_UF2 "${FW_NEW_PATH}.uf2")
 set(FW_PATH_ELF "${FW_NEW_PATH}.elf")
 set(FW_PATH_BIN "${FW_NEW_PATH}.bin")

@@ -6,6 +6,12 @@
 #define BLUE_PIN 25
 
 static bool leds_active = true;
+static uint32_t released_pins; // bit N: GPIO N belongs to the Flipper now
+
+static void led_put(uint pin, bool on) {
+    if(!leds_active || (released_pins & (1ul << pin))) return;
+    gpio_put(pin, on ? 1 : 0);
+}
 
 void led_init(void) {
     gpio_init(RED_PIN);
@@ -22,20 +28,21 @@ void led_init(void) {
 }
 
 void led_blue(bool on) {
-    if(!leds_active) return;
-    gpio_put(BLUE_PIN, on ? 1 : 0);
+    led_put(BLUE_PIN, on);
 }
 
 void led_red(bool on) {
-    if(!leds_active) return;
-    gpio_put(RED_PIN, on ? 1 : 0);
+    led_put(RED_PIN, on);
 }
 
 void led_green(bool on) {
-    if(!leds_active) return;
-    gpio_put(GREEN_PIN, on ? 1 : 0);
+    led_put(GREEN_PIN, on);
 }
 
 void led_disable(void) {
     leds_active = false;
+}
+
+void led_release_pin(uint8_t pin) {
+    released_pins |= 1ul << pin;
 }

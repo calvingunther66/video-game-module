@@ -20,6 +20,8 @@
 #include "bitmaps.h"
 #include "expansion_protocol.h"
 #include "coproc.h"
+#include "coproc_link.h"
+#include "usb_hid.h"
 
 #define UART_ID uart0
 #define UART_IRQ UART0_IRQ
@@ -78,6 +80,18 @@ static bool rx_at_frame_start;
 static bool rx_interruptible;
 static bool rx_interrupted;
 
+// Set while uart_task waits on a quiet link and may be woken early.
+static volatile bool rx_waiting;
+static TaskHandle_t uart_task_handle;
+
+void uart_link_kick(void) {
+    // With the scheduler stopped, uart_task can't move on to a wait that has
+    // to run its full time between the check and the wake-up.
+    vTaskSuspendAll();
+    if(rx_waiting) xTaskAbortDelay(uart_task_handle);
+    xTaskResumeAll();
+}
+
 // RX interrupt handler
 static void uart_on_rx() {
     BaseType_t higher_priority_task_woken = pdFALSE;
@@ -98,8 +112,14 @@ static size_t expansion_receive_callback(uint8_t* data, size_t data_size, void* 
     if(rx_at_frame_start && rx_interruptible) {
         const TickType_t start = xTaskGetTickCount();
         while(true) {
-            received_size = xStreamBufferReceive(
-                stream, data, data_size, pdMS_TO_TICKS(EXPANSION_MODULE_RX_SLICE_MS));
+            if(!link_has_outbound()) {
+                rx_waiting = true;
+                received_size = xStreamBufferReceive(
+                    stream, data, data_size, pdMS_TO_TICKS(EXPANSION_MODULE_RX_SLICE_MS));
+                rx_waiting = false;
+            } else {
+                received_size = xStreamBufferReceive(stream, data, data_size, 0);
+            }
             if(received_size) break;
             if(link_has_outbound()) {
                 rx_interrupted = true;
@@ -202,123 +222,124 @@ static bool expansion_send_data_request(const uint8_t* data, size_t data_size) {
     return expansion_send_frame(&frame);
 }
 
-// Coprocessor channel (compute offload) - sibling to the RPC channel below,
-// interleaved on the same link. See ExpansionFrameTypeCoproc in
-// expansion_protocol.h. Keep expansion_handle_coproc_frame() in sync with
-// expansion_worker_handle_coproc_frame() on the Flipper side.
+// Coprocessor channel, a sibling of the RPC channel on the same link: job
+// requests come in, results and events go out. See coproc.h and coproc_link.h.
 
-static bool expansion_wait_status(void);
+static CoprocRx coproc_rx;
 
-typedef struct {
-    uint16_t job_id;
-    uint16_t chunk_next;
-    size_t len;
-} CoprocRxState;
+// Whether this Flipper takes our hello. A stock one doesn't know Coproc frames
+// and drops the link when it sees one, so after two such drops in a row the
+// hello is left out until a session has run and ended.
+#define HELLO_ATTEMPTS 2
+static uint8_t hello_failures;
 
-static CoprocRxState coproc_rx_state;
+// Takes one chunk of a job request, and confirms or refuses it.
+static bool expansion_handle_coproc_frame(const ExpansionFrame* frame) {
+    const ExpansionFrameCoproc* chunk = &frame->content.coproc;
 
-// Reassembles inbound job-request chunks into coproc's RX buffer and hands
-// complete messages to compute_task. Always ACKs the frame; out-of-sequence
-// or oversized messages are dropped and NAK'd rather than desyncing the link.
-static void expansion_handle_coproc_frame(const ExpansionFrame* frame) {
-    const ExpansionFrameCoproc* coproc = &frame->content.coproc;
-    ExpansionFrameError ack_error = ExpansionFrameErrorNone;
-
-    do {
-        if(!(coproc->flags & ExpansionFrameCoprocFlagRequest)) break; // we don't submit jobs
-
-        if(coproc->flags & ExpansionFrameCoprocFlagFirst) {
-            coproc_rx_state.job_id = coproc->job_id;
-            coproc_rx_state.chunk_next = 0;
-            coproc_rx_state.len = 0;
-        }
-
-        if(coproc->job_id != coproc_rx_state.job_id ||
-           coproc->chunk_seq != coproc_rx_state.chunk_next ||
-           coproc->payload_len > COPROC_MAX_MESSAGE_SIZE - coproc_rx_state.len) {
-            coproc_rx_state.chunk_next = 0;
-            coproc_rx_state.len = 0;
-            ack_error = ExpansionFrameErrorUnknown;
-            break;
-        }
-
-        memcpy(
-            coproc_get_rx_buffer() + coproc_rx_state.len, coproc->payload, coproc->payload_len);
-        coproc_rx_state.len += coproc->payload_len;
-        coproc_rx_state.chunk_next++;
-
-        if(coproc->flags & ExpansionFrameCoprocFlagLast) {
-            coproc_submit_job(coproc_rx_state.job_id, coproc->task_type, coproc_rx_state.len);
-            coproc_rx_state.chunk_next = 0;
-            coproc_rx_state.len = 0;
-        }
-    } while(false);
-
-    expansion_send_status(ack_error);
-}
-
-// Sends a finished job result as chunked Coproc frames, waiting for a Status
-// ack per chunk - same flow-control discipline as expansion_send_data_request().
-static bool expansion_send_coproc_result(
-    uint16_t job_id,
-    uint8_t task_type,
-    bool is_error,
-    const uint8_t* data,
-    size_t data_size) {
-    const uint16_t chunk_total = data_size == 0 ?
-                                      1 :
-                                      (data_size + EXPANSION_PROTOCOL_COPROC_MAX_PAYLOAD_SIZE - 1) /
-                                          EXPANSION_PROTOCOL_COPROC_MAX_PAYLOAD_SIZE;
-
-    for(uint16_t chunk_seq = 0; chunk_seq < chunk_total; chunk_seq++) {
-        const size_t offset = (size_t)chunk_seq * EXPANSION_PROTOCOL_COPROC_MAX_PAYLOAD_SIZE;
-        const size_t chunk_len =
-            MIN(data_size - offset, (size_t)EXPANSION_PROTOCOL_COPROC_MAX_PAYLOAD_SIZE);
-
-        uint8_t flags = 0; // Request flag clear: this is a result, not a job submission
-        if(chunk_seq == 0) flags |= ExpansionFrameCoprocFlagFirst;
-        if(chunk_seq == chunk_total - 1) flags |= ExpansionFrameCoprocFlagLast;
-        if(is_error) flags |= ExpansionFrameCoprocFlagError;
-
-        ExpansionFrame frame = {
-            .header.type = ExpansionFrameTypeCoproc,
-            .content.coproc =
-                {
-                    .job_id = job_id,
-                    .task_type = task_type,
-                    .flags = flags,
-                    .chunk_seq = chunk_seq,
-                    .chunk_total = chunk_total,
-                    .payload_len = chunk_len,
-                },
-        };
-        memcpy(frame.content.coproc.payload, data + offset, chunk_len);
-
-        if(!expansion_send_frame(&frame)) return false;
-        if(!expansion_wait_status()) return false;
+    // While a job runs (one that the Flipper has given up on, say) its input
+    // is still being read. Refuse the new one: its caller falls back at once.
+    if(coproc_busy() && (chunk->flags & ExpansionFrameCoprocFlagRequest)) {
+        coproc_rx.active = false;
+        return expansion_send_status(ExpansionFrameErrorUnknown);
     }
 
-    return true;
+    const CoprocRxStatus status =
+        coproc_rx_feed(&coproc_rx, chunk, coproc_get_rx_buffer(), COPROC_MAX_MESSAGE_SIZE);
+    if(status == CoprocRxDone) {
+        coproc_submit_job(
+            coproc_rx.job_id, coproc_rx.task_type, coproc_rx.len, coproc_rx.window);
+    }
+    return expansion_send_status(
+        status == CoprocRxRejected ? ExpansionFrameErrorUnknown : ExpansionFrameErrorNone);
 }
 
-// Checks for a completed compute job and sends its result, if any. Called
-// at message boundaries (expansion_flush_outbound) and on an idle gap in
-// the link (expansion_pump). Returns false only if sending failed.
-static bool expansion_coproc_service_pending_result(void) {
-    static bool busy; // sending a result pumps the link, which may idle again
-    uint16_t job_id;
-    uint8_t task_type;
-    bool is_error;
-    size_t data_size;
+typedef enum {
+    StatusOk,
+    StatusRefused, // the Flipper answered with an error
+    StatusLost, // the link is gone
+} StatusResult;
 
-    if(busy) return true;
+static StatusResult expansion_wait_status_ex(void);
+
+static bool expansion_wait_status(void) {
+    return expansion_wait_status_ex() == StatusOk;
+}
+
+// Sends a message, up to `window` chunks at a time, each time waiting until
+// the Flipper has confirmed them all. A refused chunk ends the message, not
+// the link. Nothing else of ours that needs a status is under way meanwhile:
+// uart_task is the only sender.
+static StatusResult expansion_send_coproc_message(const CoprocMessage* message, uint8_t window) {
+    const uint16_t total = coproc_message_chunks(message);
+    if(window == 0) window = 1;
+
+    for(uint16_t seq = 0; seq < total;) {
+        uint16_t sent = 0;
+        for(; sent < window && seq < total; sent++, seq++) {
+            ExpansionFrame frame;
+            coproc_message_chunk(message, seq, &frame);
+            if(!expansion_send_frame(&frame)) return StatusLost;
+        }
+        bool refused = false;
+        for(; sent; sent--) {
+            const StatusResult status = expansion_wait_status_ex();
+            if(status == StatusLost) return StatusLost;
+            if(status == StatusRefused) refused = true;
+        }
+        if(refused) return StatusRefused;
+    }
+    return StatusOk;
+}
+
+static bool expansion_send_hello(void) {
+    const CoprocHello hello = {
+        .fw_major = FW_VERSION_MAJOR,
+        .fw_minor = FW_VERSION_MINOR,
+        .fw_patch = FW_VERSION_PATCH,
+        .task_mask = coproc_task_mask(),
+        .max_payload = COPROC_MAX_MESSAGE_SIZE,
+        .baud_rate = UART_BAUD_RATE,
+    };
+    uint8_t payload[COPROC_HELLO_SIZE];
+    coproc_hello_encode(payload, &hello);
+    const CoprocMessage message = {
+        .job_id = 0,
+        .task_type = COPROC_TASK_HELLO,
+        .data = payload,
+        .size = sizeof(payload),
+    };
+    return expansion_send_coproc_message(&message, 1) == StatusOk;
+}
+
+// Sends what the coprocessor has for the Flipper: a finished job's result and
+// a few events. Called at message boundaries (expansion_flush_outbound) and on
+// an idle gap (expansion_pump). False only if the link is gone.
+static bool expansion_coproc_service(void) {
+    static bool active; // sending pumps the link, which may go idle again
+    if(active) return true;
+    active = true;
+
     bool ok = true;
-    if(coproc_poll_result(&job_id, &task_type, &is_error, &data_size)) {
-        busy = true;
-        ok = expansion_send_coproc_result(
-            job_id, task_type, is_error, coproc_get_tx_buffer(), data_size);
-        busy = false;
+    // Not until there is nothing left: the RPC session needs its turns too.
+    for(int budget = 4; ok && budget; budget--) {
+        CoprocOutbound out;
+        if(!coproc_outbound_next(&out)) break;
+
+        const CoprocMessage message = {
+            .job_id = out.job_id,
+            .task_type = out.task_type,
+            .flags = (out.is_event ? ExpansionFrameCoprocFlagRequest : 0) |
+                     (out.is_error ? ExpansionFrameCoprocFlagError : 0),
+            .data = out.data,
+            .size = out.size,
+        };
+        const StatusResult status = expansion_send_coproc_message(&message, out.window);
+        coproc_outbound_done(&out, status == StatusRefused);
+        ok = status != StatusLost;
     }
+
+    active = false;
     return ok;
 }
 
@@ -416,7 +437,9 @@ static PumpResult expansion_pump(bool interruptible, bool want_data) {
         if(status == ExpansionProtocolStatusErrorCommunication) {
             if(rx_interrupted) return PumpInterrupted;
             if(!rx_at_frame_start) return PumpError; // timed out mid-frame: bytes were lost
-            if(!expansion_coproc_service_pending_result()) return PumpError;
+            // Not while a frame of ours waits for its status: the two kinds
+            // of status could not be told apart.
+            if(want_data && !expansion_coproc_service()) return PumpError;
             if(want_data && rx_fifo_count) return PumpData;
             if(heartbeat_pending || !expansion_send_heartbeat()) return PumpError;
             heartbeat_pending = true;
@@ -435,7 +458,7 @@ static PumpResult expansion_pump(bool interruptible, bool want_data) {
             heartbeat_pending = false;
             break;
         case ExpansionFrameTypeCoproc:
-            expansion_handle_coproc_frame(&frame);
+            if(!expansion_handle_coproc_frame(&frame)) return PumpError;
             break;
         default:
             return PumpError;
@@ -443,12 +466,19 @@ static PumpResult expansion_pump(bool interruptible, bool want_data) {
     }
 }
 
-// Waits for the Status ack to the frame we just sent.
-static bool expansion_wait_status(void) {
+// Waits for the Status to the oldest frame of ours that has none yet.
+static StatusResult expansion_wait_status_ex(void) {
     while(true) {
-        const PumpResult result = expansion_pump(false, false);
-        if(result == PumpStatusOk) return true;
-        if(result != PumpData) return false;
+        switch(expansion_pump(false, false)) {
+        case PumpStatusOk:
+            return StatusOk;
+        case PumpStatusError:
+            return StatusRefused;
+        case PumpData:
+            break;
+        default:
+            return StatusLost;
+        }
     }
 }
 
@@ -664,7 +694,11 @@ static bool expansion_wait_input() {
     bool success = false;
 
     while(!success) {
-        if(!expansion_receive_rpc_message(&rpc_message)) break;
+        // Coproc jobs work while the splash screen is up, too.
+        if(!expansion_coproc_service()) break;
+        const RpcRxResult result = expansion_receive_rpc_message_ex(&rpc_message, true);
+        if(result == RpcRxInterrupted) continue;
+        if(result != RpcRxOk) break;
         if(!expansion_is_input_rpc_response(&rpc_message)) break;
 
         const PB_Gui_SendInputEventRequest* request =
@@ -738,7 +772,7 @@ static bool link_has_outbound(void) {
 #ifdef VGM_LINK_PING_TEST
     if(ping_due()) return true;
 #endif
-    if(coproc_result_ready()) return true;
+    if(coproc_outbound_ready()) return true;
     return link_tx_queue && uxQueueMessagesWaiting(link_tx_queue) > 0;
 }
 
@@ -818,7 +852,7 @@ static bool expansion_send_request(const LinkRequest* request) {
 }
 
 static bool expansion_flush_outbound(void) {
-    if(!expansion_coproc_service_pending_result()) return false;
+    if(!expansion_coproc_service()) return false;
 #ifdef VGM_LINK_PING_TEST
     if(ping_due()) {
         ping_last = xTaskGetTickCount();
@@ -963,6 +997,8 @@ static void uart_task(void* unused_arg) {
 
     while(true) {
         link_set_up(false);
+        coproc_link_reset();
+        coproc_rx.active = false;
         link_list_command_id = 0;
         xQueueReset(link_tx_queue);
         rx_fifo_reset();
@@ -979,6 +1015,17 @@ static void uart_task(void* unused_arg) {
         if(!expansion_wait_ready()) continue;
         // negotiate baud rate
         if(!expansion_handshake()) continue;
+        // tell a Flipware Flipper what we can do
+        if(hello_failures < HELLO_ATTEMPTS) {
+            if(!expansion_send_hello()) {
+                hello_failures++;
+                // What is left of the hello may have started a new detection
+                // over there; let that time out before calling again.
+                vTaskDelay(pdMS_TO_TICKS(EXPANSION_PROTOCOL_TIMEOUT_MS + 50));
+                continue;
+            }
+            hello_failures = 0;
+        }
         // start rpc
         if(!expansion_start_rpc()) continue;
 
@@ -1000,11 +1047,15 @@ static void uart_task(void* unused_arg) {
         link_set_up(true);
         // process screen frame messages - returns only on error
         expansion_process_screen_streaming();
+
+        // a Flipper that was updated to Flipware meanwhile gets the hello again
+        hello_failures = 0;
+        // nobody is left to send the key releases
+        usb_hid_release_held();
     }
 }
 
 void uart_protocol_init(void) {
-    TaskHandle_t uart_task_handle = NULL;
     BaseType_t status = xTaskCreate(uart_task, "uart_task", 4 * 1024, NULL, 1, &uart_task_handle);
     assert(status == pdPASS);
     (void)status;
