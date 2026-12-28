@@ -1,257 +1,309 @@
 #include "coproc.h"
-#include "usb_hid.h"
-#include "coproc_heatshrink.h"
 #include "coproc_gpio.h"
+#include "coproc_heatshrink.h"
+#include "coproc_hid.h"
 
 #include <string.h>
+#include <stdlib.h>
 #include <FreeRTOS.h>
 #include <task.h>
 #include <queue.h>
 
-typedef struct {
-    uint16_t job_id;
-    uint8_t task_type;
-    size_t data_size;
-} CoprocJobMsg;
+// Events that wait for the link. A slow or busy link drops new ones rather
+// than let them use up the heap.
+#define EVENT_QUEUE_LEN 8
+// The most a source may put into one event.
+#define EVENT_SOURCE_MAX 504
+
+// In words. The handlers keep big buffers off the stack: heatshrink's state
+// (about 1.5 KB) comes from the heap for the length of a job.
+#define COMPUTE_TASK_STACK_WORDS 768
 
 typedef struct {
     uint16_t job_id;
     uint8_t task_type;
-    bool is_error;
+    uint8_t window;
     size_t data_size;
-} CoprocResultMsg;
+} CoprocJob;
+
+typedef struct {
+    uint8_t task_type;
+    size_t size;
+    uint8_t data[];
+} CoprocEvent;
 
 static uint8_t rx_buffer[COPROC_MAX_MESSAGE_SIZE];
 static uint8_t tx_buffer[COPROC_MAX_MESSAGE_SIZE];
+static uint8_t source_buffer[EVENT_SOURCE_MAX];
 
-static QueueHandle_t job_queue;
-static QueueHandle_t result_queue;
+static CoprocHandler handlers[COPROC_TASK_COUNT];
+static CoprocEventSource sources[COPROC_TASK_COUNT];
+static CoprocEventListener listeners[COPROC_TASK_COUNT];
 
-uint8_t* coproc_get_rx_buffer(void) {
-    return rx_buffer;
+static QueueHandle_t job_queue; // CoprocJob, length 1
+static QueueHandle_t event_queue; // CoprocEvent*
+
+// `busy` is set by uart_task before a job is queued and cleared by it once the
+// result has gone out, so the two buffers never have two owners.
+static volatile bool busy;
+static volatile bool result_ready; // set last by compute_task, with `result`
+static volatile bool result_unwanted; // the link went down while the job ran
+static CoprocOutbound result;
+
+static volatile uint16_t running_job; // for coproc_progress(), 0: none
+static volatile uint32_t event_mask;
+static uint8_t peer_window = 1;
+static uint16_t event_id;
+static uint8_t source_turn;
+
+void coproc_register_task(uint8_t task_type, CoprocHandler handler) {
+    configASSERT(task_type < COPROC_TASK_COUNT);
+    handlers[task_type] = handler;
 }
 
-uint8_t* coproc_get_tx_buffer(void) {
-    return tx_buffer;
+void coproc_register_event_source(uint8_t task_type, CoprocEventSource source) {
+    configASSERT(task_type < COPROC_TASK_COUNT);
+    sources[task_type] = source;
 }
 
-void coproc_submit_job(uint16_t job_id, uint8_t task_type, size_t data_size) {
-    const CoprocJobMsg msg = {
-        .job_id = job_id,
-        .task_type = task_type,
-        .data_size = data_size,
-    };
-    // Non-blocking - see the doc comment in coproc.h.
-    xQueueSend(job_queue, &msg, 0);
+void coproc_register_event_listener(uint8_t task_type, CoprocEventListener listener) {
+    configASSERT(task_type < COPROC_TASK_COUNT);
+    listeners[task_type] = listener;
 }
 
-bool coproc_result_ready(void) {
-    return result_queue && uxQueueMessagesWaiting(result_queue) > 0;
+uint32_t coproc_task_mask(void) {
+    uint32_t mask = 0;
+    for(uint8_t i = 0; i < COPROC_TASK_COUNT; i++) {
+        if(handlers[i]) mask |= 1ul << i;
+    }
+    return mask;
 }
 
-bool coproc_poll_result(uint16_t* job_id, uint8_t* task_type, bool* is_error, size_t* data_size) {
-    CoprocResultMsg msg;
-    if(xQueueReceive(result_queue, &msg, 0) != pdTRUE) return false;
+// Events --------------------------------------------------------------------
 
-    *job_id = msg.job_id;
-    *task_type = msg.task_type;
-    *is_error = msg.is_error;
-    *data_size = msg.data_size;
+static void event_mask_set(uint32_t mask) {
+    taskENTER_CRITICAL();
+    const uint32_t changed = event_mask ^ mask;
+    event_mask = mask;
+    taskEXIT_CRITICAL();
+
+    for(uint8_t i = 0; i < COPROC_TASK_COUNT; i++) {
+        if((changed & (1ul << i)) && listeners[i]) listeners[i](i, (mask & (1ul << i)) != 0);
+    }
+}
+
+bool coproc_event_wanted(uint8_t task_type) {
+    return task_type < COPROC_TASK_COUNT && (event_mask & (1ul << task_type)) != 0;
+}
+
+bool coproc_event_send(uint8_t task_type, const uint8_t* data, size_t size) {
+    if(!coproc_event_wanted(task_type) || size > COPROC_MAX_MESSAGE_SIZE) return false;
+
+    CoprocEvent* event = malloc(sizeof(CoprocEvent) + size);
+    if(!event) return false;
+    event->task_type = task_type;
+    event->size = size;
+    if(size) memcpy(event->data, data, size);
+
+    if(xQueueSend(event_queue, &event, 0) != pdTRUE) {
+        free(event);
+        return false;
+    }
+    uart_link_kick();
     return true;
 }
 
-// Same reflected nibble-table CRC-32/ISO-HDLC algorithm as Momentum's
-// lib/toolbox/crc32_calc.c (crc32_calc_buffer), so results match bit-for-bit
-// with the Flipper-side local fallback.
-static uint32_t coproc_crc32(const uint8_t* data, size_t size) {
+void coproc_progress(uint8_t percent) {
+    const uint16_t job_id = running_job;
+    if(!job_id) return;
+    const uint8_t data[3] = {(uint8_t)job_id, (uint8_t)(job_id >> 8), percent};
+    coproc_event_send(COPROC_TASK_EVENTS, data, sizeof(data));
+}
+
+// Payload: u32 LE mask of the tasks whose events are wanted. Result: the mask
+// as accepted, i.e. without tasks that this firmware doesn't have.
+static bool events_run(
+    const uint8_t* in,
+    size_t in_size,
+    uint8_t* out,
+    size_t out_cap,
+    size_t* out_size) {
+    if(in_size != 4 || out_cap < 4) return false;
+    uint32_t mask = 0;
+    for(int i = 0; i < 4; i++) mask |= (uint32_t)in[i] << (8 * i);
+    mask &= coproc_task_mask();
+    event_mask_set(mask);
+    for(int i = 0; i < 4; i++) out[i] = (uint8_t)(mask >> (8 * i));
+    *out_size = 4;
+    return true;
+}
+
+// Built-in compute tasks ----------------------------------------------------
+
+// Same reflected nibble-table CRC-32/ISO-HDLC as Flipware's
+// lib/toolbox/crc32_calc.c, so results match its local fallback bit for bit.
+static bool crc32_run(
+    const uint8_t* in,
+    size_t in_size,
+    uint8_t* out,
+    size_t out_cap,
+    size_t* out_size) {
     static const uint32_t rtable[16] = {
-        0x00000000,
-        0x1db71064,
-        0x3b6e20c8,
-        0x26d930ac,
-        0x76dc4190,
-        0x6b6b51f4,
-        0x4db26158,
-        0x5005713c,
-        0xedb88320,
-        0xf00f9344,
-        0xd6d6a3e8,
-        0xcb61b38c,
-        0x9b64c2b0,
-        0x86d3d2d4,
-        0xa00ae278,
-        0xbdbdf21c,
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4,
+        0x4db26158, 0x5005713c, 0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+        0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
     };
+    if(out_cap < sizeof(uint32_t)) return false;
 
     uint32_t crc = ~0u;
-    for(size_t i = 0; i < size; i++) {
-        crc = (crc >> 4) ^ rtable[(crc ^ (data[i] >> 0)) & 0xf];
-        crc = (crc >> 4) ^ rtable[(crc ^ (data[i] >> 4)) & 0xf];
+    for(size_t i = 0; i < in_size; i++) {
+        crc = (crc >> 4) ^ rtable[(crc ^ (in[i] >> 0)) & 0xf];
+        crc = (crc >> 4) ^ rtable[(crc ^ (in[i] >> 4)) & 0xf];
     }
-    return ~crc;
+    crc = ~crc;
+    memcpy(out, &crc, sizeof(crc));
+    *out_size = sizeof(crc);
+    return true;
 }
 
-// HID-inject command codec. Wire format is shared with the Flipper-side
-// Phase 1 BLE "agent_hid" protocol (see coproc.h's COPROC_TASK_HID_INJECT
-// comment) - keep in sync with that codec, not invented independently here.
-// Any command type outside the subset below (e.g. a future CMD_TYPE_TEXT or
-// CMD_CONSUMER_KEY) is skipped over via its own length prefix rather than
-// treated as an error, so a job built from that same generic command stream
-// still decodes cleanly on this side.
-typedef enum {
-    CoprocHidCmdKeyPress = 0x01, // payload: u16 LE keycode
-    CoprocHidCmdKeyRelease = 0x02, // payload: u16 LE keycode
-    CoprocHidCmdMouseMove = 0x04, // payload: i8 dx, i8 dy
-    CoprocHidCmdMouseClick = 0x05, // payload: u8 button, u8 down
-    CoprocHidCmdMouseScroll = 0x06, // payload: i8 delta
-    CoprocHidCmdReleaseAll = 0x08, // no payload
-} CoprocHidCmdType;
-
-static inline uint16_t coproc_read_u16_le(const uint8_t* p) {
-    return (uint16_t)(p[0] | (uint16_t)(p[1] << 8));
-}
-
-// Decodes and executes every command message packed into a
-// COPROC_TASK_HID_INJECT job payload: [u8 type][u16 len LE][payload bytes],
-// repeated back-to-back. Returns false if the payload itself is malformed
-// (a length prefix runs past the end of the job) or if any individual
-// command's execution (usb_hid.c) failed; a bad/mismatched-length payload
-// for a *known* command type is treated as that one command failing, not as
-// a framing error, so the rest of the job still gets a chance to run.
-static bool coproc_hid_inject(const uint8_t* data, size_t data_size) {
-    bool all_ok = true;
-    size_t offset = 0;
-
-    while(offset < data_size) {
-        if(data_size - offset < 3) return false; // truncated type+len header
-
-        const uint8_t type = data[offset];
-        const uint16_t len = coproc_read_u16_le(data + offset + 1);
-        offset += 3;
-
-        if(len > data_size - offset) return false; // length runs past the job
-        const uint8_t* payload = data + offset;
-        offset += len;
-
-        switch(type) {
-        case CoprocHidCmdKeyPress:
-            if(len != 2 || !usb_hid_key_press(coproc_read_u16_le(payload))) all_ok = false;
-            break;
-        case CoprocHidCmdKeyRelease:
-            if(len != 2 || !usb_hid_key_release(coproc_read_u16_le(payload))) all_ok = false;
-            break;
-        case CoprocHidCmdMouseMove:
-            if(len != 2 || !usb_hid_mouse_move((int8_t)payload[0], (int8_t)payload[1]))
-                all_ok = false;
-            break;
-        case CoprocHidCmdMouseClick:
-            if(len != 2 || !usb_hid_mouse_click(payload[0], payload[1] != 0)) all_ok = false;
-            break;
-        case CoprocHidCmdMouseScroll:
-            if(len != 1 || !usb_hid_mouse_scroll((int8_t)payload[0])) all_ok = false;
-            break;
-        case CoprocHidCmdReleaseAll:
-            if(len != 0 || !usb_hid_release_all()) all_ok = false;
-            break;
-        default:
-            break; // not ours - already skipped via the length prefix above
-        }
-    }
-
-    return all_ok;
-}
+// Jobs ----------------------------------------------------------------------
 
 static void compute_task(void* unused_arg) {
     (void)unused_arg;
 
     for(;;) {
-        CoprocJobMsg job;
+        CoprocJob job;
         if(xQueueReceive(job_queue, &job, portMAX_DELAY) != pdTRUE) continue;
 
-        CoprocResultMsg result = {
+        const CoprocHandler handler =
+            job.task_type < COPROC_TASK_COUNT ? handlers[job.task_type] : NULL;
+        size_t size = 0;
+        running_job = job.job_id;
+        const bool ok =
+            handler && handler(rx_buffer, job.data_size, tx_buffer, sizeof(tx_buffer), &size);
+        running_job = 0;
+
+        result = (CoprocOutbound){
             .job_id = job.job_id,
             .task_type = job.task_type,
-            .is_error = true,
-            .data_size = 0,
+            .is_error = !ok,
+            .window = job.window,
+            .data = tx_buffer,
+            .size = ok ? size : 0,
         };
-
-        switch(job.task_type) {
-        case COPROC_TASK_CRC32: {
-            const uint32_t crc = coproc_crc32(rx_buffer, job.data_size);
-            memcpy(tx_buffer, &crc, sizeof(crc));
-            result.data_size = sizeof(crc);
-            result.is_error = false;
-            break;
-        }
-        case COPROC_TASK_COMPRESS_HEATSHRINK:
-        case COPROC_TASK_DECOMPRESS_HEATSHRINK: {
-            // Byte-compatible with Momentum's compress_encode/decode (see
-            // coproc_heatshrink.h). Any failure, including a result larger
-            // than the TX buffer, is reported as an error so the Flipper
-            // falls back to its own implementation.
-            size_t out_size = 0;
-            const bool ok = job.task_type == COPROC_TASK_COMPRESS_HEATSHRINK ?
-                                coproc_heatshrink_encode(
-                                    rx_buffer, job.data_size, tx_buffer, COPROC_MAX_MESSAGE_SIZE, &out_size) :
-                                coproc_heatshrink_decode(
-                                    rx_buffer, job.data_size, tx_buffer, COPROC_MAX_MESSAGE_SIZE, &out_size);
-            if(ok) {
-                result.data_size = out_size;
-                result.is_error = false;
-            }
-            break;
-        }
-        case COPROC_TASK_HID_INJECT: {
-            // Fire-and-forget actuation, not a compute-in/result-out task:
-            // the output is a single status byte, not a computed result.
-            // is_error stays false here even when a command failed - that
-            // failure is reported via the status byte instead, since (unlike
-            // COMPRESS/DECOMPRESS_HEATSHRINK above) there is no local
-            // fallback for the Flipper side to fall back to on this task
-            // type, so an is_error result would just be a dead end there.
-            const bool ok = coproc_hid_inject(rx_buffer, job.data_size);
-            tx_buffer[0] = ok ? 0 : 1;
-            result.data_size = 1;
-            result.is_error = false;
-            break;
-        }
-        case COPROC_TASK_GPIO: {
-            // Per-record refusals (pin off the whitelist, bad op...) come
-            // back in each record's status byte; is_error is only for a
-            // malformed job, so the Flipper can tell "refused" apart from
-            // "no module / no answer".
-            size_t out_size = 0;
-            if(coproc_gpio_run(rx_buffer, job.data_size, tx_buffer, COPROC_MAX_MESSAGE_SIZE, &out_size)) {
-                result.data_size = out_size;
-                result.is_error = false;
-            }
-            break;
-        }
-        default:
-            break;
-        }
-
-        xQueueSend(result_queue, &result, portMAX_DELAY);
+        // uart_task is on this core too, so a compiler barrier is enough.
+        __asm volatile("" ::: "memory");
+        result_ready = true;
+        uart_link_kick();
     }
 }
 
-void coproc_init(void) {
-    job_queue = xQueueCreate(1, sizeof(CoprocJobMsg));
-    result_queue = xQueueCreate(1, sizeof(CoprocResultMsg));
+uint8_t* coproc_get_rx_buffer(void) {
+    return rx_buffer;
+}
 
-    // Stack depth is in words (StackType_t = uint32_t on this port), not
-    // bytes. Was 2*1024 = 8192 bytes - wildly oversized for a task whose
-    // only work is a tight CRC32 loop over a fixed-size buffer with no
-    // meaningful call depth or large locals. That 8KB is allocated from the
-    // same heap (heap_3, a thin malloc/free wrapper) that
-    // expansion_start_virtual_display()'s unchecked first_frame allocation
-    // draws from, and was the likely cause of that allocation failing right
-    // when the first real display frame was built. 512 words now that the
-    // heatshrink jobs run here too; their state (~1.5 KB encoder, ~0.5 KB
-    // decoder) is malloc'd per job and freed straight after.
+bool coproc_busy(void) {
+    return busy;
+}
+
+void coproc_submit_job(uint16_t job_id, uint8_t task_type, size_t data_size, uint8_t window) {
+    const CoprocJob job = {
+        .job_id = job_id,
+        .task_type = task_type,
+        .window = window,
+        .data_size = data_size,
+    };
+    peer_window = window;
+    result_unwanted = false;
+    busy = true;
+    xQueueSend(job_queue, &job, 0); // has room: not busy means it is empty
+}
+
+// Outbound ------------------------------------------------------------------
+
+bool coproc_outbound_ready(void) {
+    if(result_ready) return true;
+    if(!event_queue || !event_mask) return false;
+    if(uxQueueMessagesWaiting(event_queue)) return true;
+    for(uint8_t i = 0; i < COPROC_TASK_COUNT; i++) {
+        if(sources[i] && coproc_event_wanted(i) && sources[i](NULL, 0)) return true;
+    }
+    return false;
+}
+
+static bool event_outbound(CoprocOutbound* out, uint8_t task_type, const uint8_t* data, size_t size) {
+    if(++event_id == 0) event_id = 1;
+    *out = (CoprocOutbound){
+        .job_id = event_id,
+        .task_type = task_type,
+        .is_event = true,
+        .window = peer_window,
+        .data = data,
+        .size = size,
+    };
+    return true;
+}
+
+bool coproc_outbound_next(CoprocOutbound* out) {
+    if(result_ready) {
+        if(!result_unwanted) {
+            *out = result;
+            return true;
+        }
+        result_ready = false;
+        result_unwanted = false;
+        busy = false;
+    }
+
+    CoprocEvent* event;
+    while(xQueueReceive(event_queue, &event, 0) == pdTRUE) {
+        if(coproc_event_wanted(event->task_type)) {
+            return event_outbound(out, event->task_type, event->data, event->size);
+        }
+        free(event);
+    }
+
+    // The sources take turns, so a busy one can't keep the others waiting.
+    for(uint8_t n = 0; n < COPROC_TASK_COUNT; n++) {
+        source_turn = (source_turn + 1) % COPROC_TASK_COUNT;
+        if(!sources[source_turn] || !coproc_event_wanted(source_turn)) continue;
+        const size_t size = sources[source_turn](source_buffer, sizeof(source_buffer));
+        if(size) return event_outbound(out, source_turn, source_buffer, size);
+    }
+    return false;
+}
+
+void coproc_outbound_done(const CoprocOutbound* out, bool refused) {
+    if(!out->is_event) {
+        result_ready = false;
+        busy = false;
+        return;
+    }
+    if(out->data != source_buffer) free((void*)(out->data - offsetof(CoprocEvent, data)));
+    // The Flipper refuses an event that nobody there wants (any more).
+    if(refused) event_mask_set(event_mask & ~(1ul << out->task_type));
+}
+
+void coproc_link_reset(void) {
+    if(busy) result_unwanted = true;
+}
+
+void coproc_init(void) {
+    job_queue = xQueueCreate(1, sizeof(CoprocJob));
+    event_queue = xQueueCreate(EVENT_QUEUE_LEN, sizeof(CoprocEvent*));
+
+    coproc_register_task(COPROC_TASK_CRC32, crc32_run);
+    // Byte-compatible with Flipware's compress_encode/decode. A result that
+    // doesn't fit the TX buffer fails the job.
+    coproc_register_task(COPROC_TASK_COMPRESS_HEATSHRINK, coproc_heatshrink_encode);
+    coproc_register_task(COPROC_TASK_DECOMPRESS_HEATSHRINK, coproc_heatshrink_decode);
+    coproc_register_task(COPROC_TASK_HID_INJECT, coproc_hid_run);
+    coproc_register_task(COPROC_TASK_EVENTS, events_run);
+    coproc_gpio_init();
+
     TaskHandle_t handle = NULL;
-    BaseType_t status =
-        xTaskCreate(compute_task, "compute_task", 512, NULL, tskIDLE_PRIORITY + 1, &handle);
+    BaseType_t status = xTaskCreate(
+        compute_task, "compute_task", COMPUTE_TASK_STACK_WORDS, NULL, tskIDLE_PRIORITY + 1, &handle);
     configASSERT(status == pdPASS);
     (void)status;
 }

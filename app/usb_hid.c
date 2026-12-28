@@ -1,7 +1,9 @@
-// TinyUSB HID keyboard/mouse report submission. Driven from coproc.c while
-// decoding a COPROC_TASK_HID_INJECT job (fire-and-forget actuation - see
-// coproc.h). See tusb_config.h and app/CMakeLists.txt for how this coexists
-// with the existing CDC-based CLI as one composite USB device.
+// TinyUSB HID keyboard, mouse and media key reports, driven from coproc_hid.c.
+// See tusb_config.h and app/CMakeLists.txt for how this coexists with the CDC
+// based CLI as one composite USB device.
+//
+// TinyUSB is built here without OS locking, so only the task that runs
+// tud_task() may hand it reports. The others put them in a queue.
 
 #include "usb_hid.h"
 #ifdef VGM_DESKTOP
@@ -12,44 +14,66 @@
 #include <string.h>
 #include "tusb.h"
 #include <FreeRTOS.h>
+#include <queue.h>
 #include <task.h>
 
 #define HID_TASK_STACK_SIZE_WORDS 1024
-// Bounded wait for the HID IN endpoint to free up between reports. A few ms
-// is normally enough (host polls at the 5ms interval configured in
-// usb_descriptors.c); this just keeps a stuck/unplugged host target from
-// hanging the caller (coproc's compute_task) indefinitely.
-#define HID_REPORT_READY_TIMEOUT_MS 20
+#define HID_QUEUE_LEN             16
+// The computer polls every millisecond, so a report that finds no room for
+// this long means that it doesn't take any.
+#define HID_TIMEOUT_MS 100
 
-// Keyboard/mouse "currently held" state, so e.g. usb_hid_mouse_click() can
-// send a report reflecting all held buttons, not just the one that changed,
-// and so usb_hid_release_all() has something to clear.
+typedef struct {
+    uint8_t id;
+    uint8_t len;
+    uint8_t data[8];
+} HidReport;
+
+static QueueHandle_t hid_queue;
+static volatile bool hid_sending; // taken from the queue, not yet with TinyUSB
+
+// What is held down, so that a report about one key or button can state all of
+// them, and so that everything can be released.
 static uint8_t kb_modifier;
-static uint16_t kb_keys[6]; // non-modifier keycodes; 0 = empty slot
+static uint8_t kb_keys[6]; // non-modifier keycodes; 0 = empty slot
 static uint8_t mouse_buttons; // bit0=left, bit1=right, bit2=middle
+static uint16_t consumer_usage;
 
-static bool hid_wait_ready(void) {
-    // Report calls (this file, called from coproc's compute_task) and
-    // tud_task() (usb_hid_task, below) run on different FreeRTOS tasks with
-    // no shared lock - that's the standard supported TinyUSB pattern (see
-    // e.g. TinyUSB's own cdc_msc_freertos example), not a race.
-    for(uint32_t waited_ms = 0; waited_ms < HID_REPORT_READY_TIMEOUT_MS; waited_ms++) {
-        if(tud_hid_ready()) return true;
+bool usb_hid_ready(void) {
+    return tud_ready();
+}
+
+static bool hid_send(uint8_t id, const void* data, uint8_t len) {
+    HidReport report = {.id = id, .len = len};
+    memcpy(report.data, data, len);
+    if(!usb_hid_ready()) return false;
+    if(xQueueSend(hid_queue, &report, pdMS_TO_TICKS(HID_TIMEOUT_MS)) == pdTRUE) return true;
+    // Reports that nobody took would come out at some later time.
+    xQueueReset(hid_queue);
+    return false;
+}
+
+bool usb_hid_flush(void) {
+    for(uint32_t waited = 0; uxQueueMessagesWaiting(hid_queue) || hid_sending || !tud_hid_ready();
+        waited++) {
+        if(!usb_hid_ready() || waited >= HID_TIMEOUT_MS) {
+            xQueueReset(hid_queue);
+            return false;
+        }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
-    return tud_hid_ready();
+    return true;
 }
 
 static bool hid_send_keyboard_report(void) {
-    if(!hid_wait_ready()) return false;
-    uint8_t keycodes[6];
-    for(int i = 0; i < 6; i++) keycodes[i] = (uint8_t)kb_keys[i];
-    return tud_hid_keyboard_report(REPORT_ID_KEYBOARD, kb_modifier, keycodes);
+    hid_keyboard_report_t report = {.modifier = kb_modifier};
+    memcpy(report.keycode, kb_keys, sizeof(kb_keys));
+    return hid_send(REPORT_ID_KEYBOARD, &report, sizeof(report));
 }
 
 static bool hid_send_mouse_report(int8_t dx, int8_t dy, int8_t wheel) {
-    if(!hid_wait_ready()) return false;
-    return tud_hid_mouse_report(REPORT_ID_MOUSE, mouse_buttons, dx, dy, wheel, 0);
+    const hid_mouse_report_t report = {.buttons = mouse_buttons, .x = dx, .y = dy, .wheel = wheel};
+    return hid_send(REPORT_ID_MOUSE, &report, sizeof(report));
 }
 
 // Usage IDs 0xE0-0xE7 (224-231) on the Keyboard/Keypad page are the
@@ -60,6 +84,7 @@ static inline bool is_modifier_keycode(uint16_t keycode) {
 }
 
 bool usb_hid_key_press(uint16_t keycode) {
+    if(keycode == 0 || keycode > 0xFF) return false;
     if(is_modifier_keycode(keycode)) {
         kb_modifier |= (uint8_t)(1u << (keycode - 0xE0));
         return hid_send_keyboard_report();
@@ -70,7 +95,7 @@ bool usb_hid_key_press(uint16_t keycode) {
     }
     for(int i = 0; i < 6; i++) {
         if(kb_keys[i] == 0) {
-            kb_keys[i] = keycode;
+            kb_keys[i] = (uint8_t)keycode;
             return hid_send_keyboard_report();
         }
     }
@@ -82,17 +107,22 @@ bool usb_hid_key_press(uint16_t keycode) {
 
 bool usb_hid_key_release(uint16_t keycode) {
     if(is_modifier_keycode(keycode)) {
-        kb_modifier &= (uint8_t)~(1u << (keycode - 0xE0));
+        kb_modifier &= (uint8_t) ~(1u << (keycode - 0xE0));
         return hid_send_keyboard_report();
     }
 
     for(int i = 0; i < 6; i++) {
-        if(kb_keys[i] == keycode) {
+        if(kb_keys[i] && kb_keys[i] == keycode) {
             kb_keys[i] = 0;
             return hid_send_keyboard_report();
         }
     }
     return true; // wasn't held - nothing to do, not an error
+}
+
+bool usb_hid_consumer(uint16_t usage) {
+    consumer_usage = usage;
+    return hid_send(REPORT_ID_CONSUMER, &usage, sizeof(usage));
 }
 
 bool usb_hid_mouse_move(int8_t dx, int8_t dy) {
@@ -104,7 +134,7 @@ bool usb_hid_mouse_click(uint8_t button, bool down) {
     if(down) {
         mouse_buttons |= (uint8_t)(1u << button);
     } else {
-        mouse_buttons &= (uint8_t)~(1u << button);
+        mouse_buttons &= (uint8_t) ~(1u << button);
     }
     return hid_send_mouse_report(0, 0, 0);
 }
@@ -117,9 +147,17 @@ bool usb_hid_release_all(void) {
     kb_modifier = 0;
     memset(kb_keys, 0, sizeof(kb_keys));
     mouse_buttons = 0;
-    bool kb_ok = hid_send_keyboard_report();
-    bool mouse_ok = hid_send_mouse_report(0, 0, 0);
-    return kb_ok && mouse_ok;
+    const bool keyboard = hid_send_keyboard_report();
+    const bool mouse = hid_send_mouse_report(0, 0, 0);
+    const bool consumer = usb_hid_consumer(0);
+    return keyboard && mouse && consumer;
+}
+
+void usb_hid_release_held(void) {
+    static const uint8_t none[sizeof(kb_keys)];
+    if(kb_modifier || mouse_buttons || consumer_usage || memcmp(kb_keys, none, sizeof(none))) {
+        usb_hid_release_all();
+    }
 }
 
 //--------------------------------------------------------------------+
@@ -160,10 +198,28 @@ void tud_hid_set_report_cb(
 // Device stack lifecycle
 //--------------------------------------------------------------------+
 
+static void hid_service(void) {
+    static HidReport report;
+    if(!hid_sending) {
+        // Set before the queue is seen to be empty, see usb_hid_flush().
+        hid_sending = true;
+        if(xQueueReceive(hid_queue, &report, 0) != pdTRUE) {
+            hid_sending = false;
+            return;
+        }
+    }
+    if(!tud_ready()) {
+        hid_sending = false; // unplugged: drop it
+    } else if(tud_hid_ready() && tud_hid_report(report.id, report.data, report.len)) {
+        hid_sending = false;
+    }
+}
+
 static void usb_hid_task(void* unused_arg) {
     (void)unused_arg;
     for(;;) {
         tud_task();
+        hid_service();
 #ifdef VGM_DESKTOP
         // Same task as tud_task(): TinyUSB here has no OS locking.
         usb_display_service();
@@ -173,6 +229,9 @@ static void usb_hid_task(void* unused_arg) {
 }
 
 void usb_hid_init(void) {
+    hid_queue = xQueueCreate(HID_QUEUE_LEN, sizeof(HidReport));
+    configASSERT(hid_queue);
+
     // RP2040 has exactly one USB device-capable port.
     tud_init(0);
 
