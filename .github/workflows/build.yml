@@ -103,6 +103,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the protobuf compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler python3-protobuf
       - name: Run the host tests
         run: tests/host/run.sh
       - name: Render the desktop previews
