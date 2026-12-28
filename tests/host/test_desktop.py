@@ -136,18 +136,26 @@ class Card(Flipper):
         self.reply(command, field(fz.LISTED, entries))
 
 
+class Elsewhere:
+    """In the place of a Card when the Flipper has a life of its own"""
+
+    def pump(self, seconds):
+        time.sleep(seconds)
+
+
 class Desk:
     """The three together. Waits for everything it asks for."""
 
-    def __init__(self, program, files=(), viewer=True, start=True, **how):
-        self.module = Module(program)
-        self.flipper = Card(self.module, files, **how)
+    def __init__(self, program, files=(), viewer=True, link=None, **how):
+        """link: a socket to a Flipper that isn't ours to play"""
+        self.module = Module(program, link)
+        self.flipper = Elsewhere() if link else Card(self.module, files, **how)
         self.buffer = b""
         self.rows, self.palette, self.hellos = {}, [], 0
         self.caps = 0
         if viewer:
             self.module.do("viewer 1")
-        if start:
+        if not link:
             self.flipper.start()
             self.flipper.send_screen()
 
@@ -293,7 +301,8 @@ def test_viewer_gets_every_row(program):
     desk.see("badusb")
     desk.until(lambda: len(desk.rows) == 240, "rows are missing")
     assert desk.palette[ACCENT] == "ff8200", desk.palette
-    assert set(desk.rows[239]) == {2}  # DT_C_PANEL, the hint bar's
+    # DT_C_PANEL: the hint bar has taken the place of the Flipper's screen
+    desk.until(lambda: set(desk.rows[239]) == {2}, "the last row is another")
     desk.close()
 
 

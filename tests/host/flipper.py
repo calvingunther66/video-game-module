@@ -73,8 +73,8 @@ def fields(data):
 class Module:
     """The simulated VGM: its link and what it tells about its hardware"""
 
-    def __init__(self, program):
-        ours, theirs = socket.socketpair()
+    def __init__(self, program, link=None):
+        ours, theirs = (link, link) if link else socket.socketpair()
         self.display, display = socket.socketpair()
         self.errors = tempfile.TemporaryFile()
         # bash puts the sockets on file descriptors 3 and 4
@@ -85,7 +85,8 @@ class Module:
             stderr=self.errors,
             pass_fds=[theirs.fileno(), display.fileno()],
         )
-        theirs.close()
+        if not link:
+            theirs.close()
         display.close()
         self.link = ours
         self.text = b""
@@ -132,6 +133,10 @@ class Module:
         return self.expect(("ok", "event"))
 
     def close(self):
+        try:
+            self.link.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.link.close()
         self.display.close()
         self.process.stdin.close()
