@@ -111,5 +111,6 @@ two DMA channels and a state machine, so logic, analog inputs and a pattern don'
 | `tests/bench/run.sh` | The portable part, on the computer |
 | `tests/host/run.sh link test_bench` | The jobs over the simulated link |
 | `tests/host/run.sh desktop test_pins_on_the_big_screen` | The big screen on the simulated module |
+| `tests/host/flipware_bench.py` | The app of the real Flipware in FlipperEmu with the simulated module: capture, generator, scope and big screen |
 | `tests/bench/rp2040/run.sh firmware.elf` | The capture hardware, the generator, the scope, the big screen and the whole firmware, in an emulator of the RP2040. Needs Node.js |
 | `tests/bench/sim.sh` | A pretend module on a pseudo-terminal, to try `sigrok-cli` with |
