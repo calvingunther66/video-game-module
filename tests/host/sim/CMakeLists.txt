@@ -19,7 +19,7 @@ file(GLOB APP_DESKTOP "${APP}/desktop/*.c")
 
 # The Bench without the parts that need the RP2040, see tests/bench
 set(BENCH_TESTS "${ROOT}/tests/bench")
-foreach(part window runs scan engine synth pattern scope job)
+foreach(part window runs scan engine synth pattern scope job live screen)
 	list(APPEND BENCH "${APP}/bench/bench_${part}.c")
 endforeach()
 list(APPEND BENCH ${BENCH_TESTS}/fake_hw.c ${BENCH_TESTS}/demo_signal.c)
@@ -58,4 +58,4 @@ set_source_files_properties(sim.c sim_usb.c sim_bus.c sim_bench.c ${BENCH} ${APP
 	PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-missing-field-initializers;-Wno-format-truncation;-fsanitize=undefined;-fno-sanitize-recover=undefined")
 target_link_libraries(vgm_sim PRIVATE pthread m)
 target_link_options(vgm_sim PRIVATE -fsanitize=undefined 
-	-Wl,--wrap=uart_link_set_listener,--wrap=desktop_render,--wrap=gfx_text,--wrap=gfx_text_fit)
+	-Wl,--wrap=uart_link_set_listener,--wrap=desktop_render,--wrap=gfx_text,--wrap=gfx_text_fit,--wrap=desktop_view_open)

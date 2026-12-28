@@ -12,7 +12,7 @@ screen over HDMI, and adds:
   as inputs, outputs and analog inputs, and for PWM, I2C, SPI and a UART. 3.3 V only.
 - **Keyboard and mouse:** the Flipper can type and point through the module's own USB-C port.
 - **Bench:** the breakout pins as a logic analyzer for PulseView over USB-C, up to 126 MHz, and as an
-  analyzer, slow scope and signal generator for the Flipper. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
+  analyzer, slow scope and signal generator for the Flipper, and live on the big screen. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
 - **Desktop:** the Flipper's screen beside a file manager for its SD card and its apps, on HDMI and in
   a window on a computer, whose keyboard and mouse work it. See [docs/Desktop.md](docs/Desktop.md).
 

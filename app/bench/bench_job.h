@@ -36,6 +36,8 @@
  * GenReplay         u16 channels, u8 flags: the last capture -> u32 real rate
  * GenStop           everything the generator does
  * GenStatus         -> u8 1 while a pattern plays, u16 its channels, u16 channels with PWM
+ * Screen            u8 1 to show the pins live on the desktop, 0 to stop that
+ * ScreenKey         u8 key (BenchLiveKey), as if pressed there
  *
  * Of the pattern ops the newest one replaces the last. PWM goes on beside it
  * on other channels.
@@ -64,6 +66,8 @@ typedef enum {
     BenchJobGenReplay = 0x25,
     BenchJobGenStop = 0x26,
     BenchJobGenStatus = 0x27,
+    BenchJobScreen = 0x30,
+    BenchJobScreenKey = 0x31,
 } BenchJobOp;
 
 typedef enum {

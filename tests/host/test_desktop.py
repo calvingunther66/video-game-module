@@ -9,7 +9,7 @@ import time
 
 import flipper as fz
 from flipper import Flipper, Module, field, varint
-from test_link import main
+from test_link import BENCH, main
 
 UP, DOWN, LEFT, RIGHT, ENTER, ESC, TAB, BACKSPACE, SHIFT_TAB = range(1, 10)
 SHOWN_KEY = {0: "up", 1: "down", 2: "right", 3: "left", 4: "ok", 5: "back"}
@@ -704,6 +704,58 @@ def test_another_view_in_place_of_the_desktop(program):
     desk.module.expect("view closed", pump=desk.flipper.pump)
     desk.see("Files  /ext", "badusb")
     desk.until(lambda: desk.rows.get(239) == bytes([2]) * 320, "the desktop isn't back")
+    desk.close()
+
+
+def test_pins_on_the_big_screen(program):
+    """The Bench's live picture of the demo signals: a UART on GPIO 16"""
+    desk = Desk(program, CARD)
+    desk.see("badusb")
+
+    def job(*request):
+        return desk.flipper.run(BENCH, bytes(request), 6)[0]
+
+    assert job(0x31, 1) != 0  # a key, and nothing is open
+    assert job(0x30, 1) == 0
+    desk.see("VGM Bench", "GPIO 16", "GPIO 26", "100 us/div", "no trigger", "live")
+    desk.until(lambda: len(set(desk.rows.get(30, b"")[70:])) > 1, "no waveform")
+    # The keyboard, the Flipper and the mouse all work it.
+    desk.key(RIGHT)
+    desk.see("200 us/div")
+    assert job(0x31, 4) == 0
+    desk.see("500 us/div")
+    desk.wheel(-1)
+    desk.see("200 us/div")
+    desk.key(ENTER)
+    desk.see("GPIO 16 rising", "triggered")
+    desk.key(ENTER)
+    desk.see("GPIO 16 falling")
+    desk.click(20, 60)
+    desk.see("GPIO 17 falling")
+    desk.type(" ")
+    desk.see("hold")
+    desk.type(" ")
+    desk.see("triggered")
+    # Whoever captures goes first; the picture comes back after it.
+    start = struct.pack("<BHIIIHHHHH", 1, 1, 1000000, 200000, 0, 0, 0, 0, 0, 0)
+    assert desk.flipper.run(BENCH, start, 6)[0] == 0
+    desk.see("in use")
+    assert job(5) == 0
+    desk.see("triggered")
+    desk.key(ESC)
+    desk.see("Files  /ext", "badusb")
+    assert job(0x31, 1) != 0
+    # From the Flipper: on and off
+    assert job(0x30, 1) == 0
+    desk.see("VGM Bench")
+    assert job(0x30, 0) == 0
+    desk.see("Files  /ext", "badusb")
+    # It doesn't stay without the Flipper: on HDMI nobody could close it.
+    assert job(0x30, 1) == 0
+    desk.see("VGM Bench")
+    desk.flipper.start()
+    desk.flipper.send_screen()
+    desk.see("Files  /ext", "badusb")
     desk.close()
 
 

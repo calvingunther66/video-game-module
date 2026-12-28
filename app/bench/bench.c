@@ -1,6 +1,7 @@
 #include "bench.h"
 #include "bench_hw.h"
 #include "bench_job.h"
+#include "bench_live.h"
 #include "bench_sigrok.h"
 #include "../coproc.h"
 #include "../led.h"
@@ -38,20 +39,33 @@ static void bench_unlock(void) {
     xSemaphoreGive(mutex);
 }
 
+// The big screen looks this often whether it may take the next picture.
+#define LIVE_POLL_MS 20
+
 // Has the bench task poll the engine from now on.
 static void bench_kick(void) {
     xTaskNotifyGive(bench_task_handle);
 }
+
+static bool usb_has_it; // a program on the computer has the port open
+static bool flipper_has_it(void);
 
 static void bench_task(void* unused) {
     (void)unused;
     for(;;) {
         bench_lock();
         bench_engine_poll();
+        const bool live = bench_live_is_on();
+        if(live) {
+            bench_live_poll(
+                xTaskGetTickCount() * portTICK_PERIOD_MS, !usb_has_it && !flipper_has_it());
+        }
         const bool active = bench_engine_is_active();
         bench_unlock();
         if(active) {
             vTaskDelay(pdMS_TO_TICKS(1));
+        } else if(live) {
+            vTaskDelay(pdMS_TO_TICKS(LIVE_POLL_MS));
         } else {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         }
@@ -126,7 +140,8 @@ bool bench_usb_service(void) {
     if(!bench_try_lock()) return true;
 
     if(open != connected) {
-        connected = open;
+        connected = usb_has_it = open;
+        if(open) bench_live_yield();
         out_size = out_sent = 0;
         bench_sigrok_disconnect(&server);
         if(!open) tud_cdc_n_read_flush(USB_PORT);
@@ -175,9 +190,40 @@ static bool bench_coproc_run(
     flipper_last_seen = xTaskGetTickCount();
     const bool ok =
         bench_job_run(in, in_size, out, out_cap, out_size, bench_sigrok_is_streaming(&server));
-    if(bench_engine_is_active()) bench_kick();
+    if(bench_engine_is_active() || bench_live_is_on()) bench_kick();
     bench_unlock();
     return ok;
+}
+
+// The big screen --------------------------------------------------------------
+
+void bench_copy_live(BenchLivePicture* picture) {
+    bench_lock();
+    *picture = *bench_live_picture();
+    bench_unlock();
+}
+
+bool bench_press_live(uint8_t key) {
+    bench_lock();
+    const bool used = bench_live_key(key);
+    bench_unlock();
+    return used;
+}
+
+void bench_select_live(uint8_t channel) {
+    bench_lock();
+    bench_live_select(channel);
+    bench_unlock();
+}
+
+void bench_close_live(void) {
+    bench_lock();
+    bench_live_show(false);
+    bench_unlock();
+}
+
+void bench_link_reset(void) {
+    bench_close_live();
 }
 
 void bench_init(void) {

@@ -132,6 +132,31 @@ export class Vgm {
     }
   }
 
+  // The big screen's picture (see bench_live.h) after the one of that number.
+  picture(seen) {
+    const end = this.cycles + CLK_SYS;
+    let count = seen;
+    while (count === seen && this.cycles < end) {
+      this.run(100000);
+      this.output.length = 0;
+      this.send('?');
+      if (!this.runUntil(() => this.output.length, 1e7)) break;
+      count = this.output[0];
+    }
+    if (count === seen) throw new Error('no new picture');
+    this.output.length = 0;
+    this.send('#');
+    if (!this.runUntil(() => this.output.length >= 533, 3e7)) throw new Error('no picture');
+    const bytes = Buffer.from(this.output);
+    return {
+      high: [...bytes.subarray(0, 250)],
+      low: [...bytes.subarray(250, 500)],
+      frequency: Array.from({ length: 8 }, (_, i) => bytes.readUInt32LE(500 + 4 * i)),
+      count,
+      triggered: !!bytes[532],
+    };
+  }
+
   // Runs a job (see bench_job.h) and returns the answer without its status.
   job(...bytes) {
     this.output.length = 0;

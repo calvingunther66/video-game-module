@@ -18,6 +18,7 @@
 #include "expansion_protocol.h"
 #include "coproc.h"
 #include "coproc_link.h"
+#include "bench/bench.h"
 #include "usb_hid.h"
 
 #define UART_ID uart0
@@ -914,6 +915,7 @@ static void uart_task(void* unused_arg) {
     while(true) {
         link_set_up(false);
         coproc_link_reset();
+        bench_link_reset();
         coproc_rx.active = false;
         link_drop_outbound();
         peer_is_flipware = false;

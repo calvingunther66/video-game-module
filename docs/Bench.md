@@ -41,7 +41,7 @@ sigrok-cli -d raspberrypi-pico:conn=/dev/ttyACM2 -c samplerate=1000000 -C D2 --s
 
 | | |
 |---|---|
-| Logic rate | 200 Hz to 126 MHz; 63 MHz when a channel above D9 is used |
+| Logic rate | 200 Hz to 126 MHz; 63 MHz when the pins are more than eight apart, as GPIO 16 and 26 are |
 | Rates that are exact | 252 MHz divided by a whole number. Others are off by at most 0.1 %, and jitter by 4 ns |
 | Analog | 12 bits, 0 to 3.3 V, 500 kHz shared between the inputs that are on. No protection and no scaling |
 | Triggers | Level, rising, falling and either edge, on any channel, all at once |
@@ -70,8 +70,14 @@ The VGM Bench app drives the module over the expansion link, with the jobs in
   over and over. UART, I2C and SPI messages and the last capture are turned into one. I2C lines are
   only ever pulled low.
 
+- **Big screen:** GPIO 16, 17, 22, 23 and 26 to 29 live on HDMI and in the USB viewer, in place of the
+  desktop: ten divisions of 1 us to 100 ms, a rising or falling trigger, frequency and duty. The
+  Flipper is the remote control. In the viewer, the arrow keys change time and pin, Enter the
+  trigger, Space holds the picture and Esc closes it; a click chooses a pin, the wheel the time.
+  It closes when the Flipper is taken off.
+
 There is one analyzer. While PulseView captures, the app is told that it is in use, and the other way
-round. The generator can run in both cases, so PulseView can look at what the Flipper sends.
+round. The big screen waits for both. The generator can run in both cases, so PulseView can look at what the Flipper sends.
 
 Before the generator drives a pin, make sure that nothing else does: two outputs against each other
 can damage both.
@@ -90,6 +96,7 @@ can damage both.
 | `bench_job.c` | The Flipper's jobs |
 | `bench_scope.c` | The scope: the newest stretch of samples that starts at a trigger |
 | `bench_synth.c`, `bench_pattern.c`, `bench_gen_rp2040.c` | The generator: messages to runs, runs to steps, and a state machine that plays them |
+| `bench_live.c`, `bench_screen.c` | The big screen: one capture after another as pictures, and how they look |
 | `bench.c` | Tasks, memory and USB |
 
 PicoDVI needs the chip at 252 MHz, uses six DMA channels and three state machines of PIO 0, and
@@ -102,6 +109,7 @@ two DMA channels and a state machine, so logic, analog inputs and a pattern don'
 | | |
 |---|---|
 | `tests/bench/run.sh` | The portable part, on the computer |
-| `tests/host/run.sh test_bench` | The jobs over the simulated link |
-| `tests/bench/rp2040/run.sh firmware.elf` | The capture hardware and the whole firmware, in an emulator of the RP2040. Needs Node.js |
+| `tests/host/run.sh link test_bench` | The jobs over the simulated link |
+| `tests/host/run.sh desktop test_pins_on_the_big_screen` | The big screen on the simulated module |
+| `tests/bench/rp2040/run.sh firmware.elf` | The capture hardware, the generator, the scope, the big screen and the whole firmware, in an emulator of the RP2040. Needs Node.js |
 | `tests/bench/sim.sh` | A pretend module on a pseudo-terminal, to try `sigrok-cli` with |

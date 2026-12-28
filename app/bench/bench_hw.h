@@ -32,6 +32,7 @@ typedef struct {
     // trigger_pins, from what it was at the start when it is not.
     int8_t trigger_edge_pin;
     uint32_t trigger_post_words; // at least this many after the trigger
+    uint32_t trigger_after_us; // start to watch this late, 1000 at most
 } BenchHwLogic;
 
 BenchHwError bench_hw_logic_start(const BenchHwLogic* plan);

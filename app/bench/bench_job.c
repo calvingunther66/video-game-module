@@ -1,4 +1,5 @@
 #include "bench_job.h"
+#include "bench_live.h"
 #include "bench_engine.h"
 #include "bench_hw.h"
 #include "bench_pattern.h"
@@ -78,6 +79,7 @@ static uint8_t logic_start(Reader* in, Writer* out, bool usb) {
     config.trigger.any_edge = get(in, 2);
     if(in->bad || in->left) return BenchJobBadRequest;
     if(usb) return BenchJobBusy;
+    bench_live_yield();
     bench_scope_stop();
     const BenchError error = bench_engine_start(&config);
     job.logic = error == BenchErrorNone;
@@ -149,6 +151,7 @@ static uint8_t scope_start(Reader* in, Writer* out, bool usb) {
     const uint32_t rate = get(in, 4);
     if(in->bad || in->left) return BenchJobBadRequest;
     if(usb) return BenchJobBusy;
+    bench_live_yield();
     job.logic = false;
     const BenchError error = bench_scope_start(inputs, rate);
     if(error == BenchErrorNone) put(out, bench_scope_rate(), 4);
@@ -379,6 +382,24 @@ static uint8_t gen_replay(Reader* in, Writer* out) {
     return pattern_play(true, flags, out);
 }
 
+// ---- the big screen --------------------------------------------------------
+
+static uint8_t screen(Reader* in) {
+    const uint8_t on = get(in, 1);
+    if(in->bad || in->left || on > 1) return BenchJobBadRequest;
+    if(on) bench_job_release(); // it needs the analyzer for itself
+    bench_live_show(on);
+    return BenchJobOk;
+}
+
+static uint8_t screen_key(Reader* in) {
+    const uint8_t key = get(in, 1);
+    if(in->bad || in->left) return BenchJobBadRequest;
+    // Somebody may have closed it with the keyboard.
+    if(!bench_live_is_on()) return BenchJobBadState;
+    return bench_live_key(key) ? BenchJobOk : BenchJobBadRequest;
+}
+
 // --------------------------------------------------------------------------
 
 bool bench_job_holds(void) {
@@ -468,6 +489,12 @@ bool bench_job_run(
         put(&writer, job.pattern.channels, 2);
         put(&writer, job.pwm, 2);
         status = BenchJobOk;
+        break;
+    case BenchJobScreen:
+        status = screen(&reader);
+        break;
+    case BenchJobScreenKey:
+        status = screen_key(&reader);
         break;
     default:
         break;

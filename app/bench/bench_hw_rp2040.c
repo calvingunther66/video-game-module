@@ -454,7 +454,10 @@ BenchHwError bench_hw_logic_start(const BenchHwLogic* plan) {
     logic.pio->fdebug = 1u << (PIO_FDEBUG_RXSTALL_LSB + logic.sm);
     logic.started_us = time_us_64();
     pio_sm_set_enabled(logic.pio, logic.sm, true);
-    if(plan->trigger) pio_sm_set_enabled(logic.trigger_pio, logic.trigger_sm, true);
+    if(plan->trigger) {
+        busy_wait_us_32(plan->trigger_after_us);
+        pio_sm_set_enabled(logic.trigger_pio, logic.trigger_sm, true);
+    }
     return BenchHwOk;
 }
 

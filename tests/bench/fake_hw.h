@@ -19,3 +19,5 @@ bool fake_led_released(void);
 bool fake_generating(void);
 uint32_t fake_pwm(uint8_t pin, uint16_t* duty);
 uint8_t fake_patterns_in_use(void);
+// Whether the big screen shows the pins.
+bool fake_screen(void);

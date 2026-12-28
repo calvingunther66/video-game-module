@@ -191,6 +191,10 @@ static BenchHwError logic_start(bool finite, bool trigger, uint64_t post) {
                 break;
             }
         }
+        if(engine.config.fill) {
+            const uint64_t wait_us = engine.config.pre * 1000000u / engine.rate + 1;
+            plan.trigger_after_us = wait_us < 1000 ? wait_us : 1000;
+        }
         plan.trigger_post_words = (post + per_word() - 1) / per_word() + 1;
     }
     const BenchHwError error = bench_hw_logic_start(&plan);
@@ -269,6 +273,7 @@ BenchError bench_engine_start(const BenchConfig* config) {
     if(c->channels && engine.mode == ModeLive) {
         bench_scan_init(
             &engine.scan, &engine.window, &engine.runs, t, c->pre, c->samples, 0, 0);
+        engine.scan.fill = c->fill;
     }
 
     if(c->channels & BENCH_LED_CHANNELS) bench_hw_led_release(true);
@@ -369,6 +374,9 @@ static void burst_locate(void) {
             (uint64_t)engine.rate * TRIGGER_LATENCY_US / 1000000u / samples + 4;
         uint64_t from = trigger_word > latency ? trigger_word - latency : 0;
         if(from < oldest) from = oldest;
+        // Not an edge from before the hardware started to watch.
+        const uint64_t filled = engine.config.fill ? engine.config.pre / samples : 0;
+        if(from < filled) from = filled < trigger_word ? filled : trigger_word;
         uint64_t to = trigger_word + 4;
         if(to > engine.end) to = engine.end;
 

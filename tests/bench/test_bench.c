@@ -1,6 +1,7 @@
 // Host tests of the Bench capture core. Run with tests/bench/run.sh.
 #include "bench_engine.h"
 #include "bench_job.h"
+#include "bench_live.h"
 #include "bench_pattern.h"
 #include "bench_sigrok.h"
 #include "bench_synth.h"
@@ -1057,6 +1058,104 @@ static void test_pattern(void) {
     }
 }
 
+static double live_time;
+// Lets the big screen run until it has this many more pictures.
+static bool live_wait(uint32_t pictures, double limit) {
+    const uint32_t until = bench_live_picture()->count + pictures;
+    for(double t = 0; t < limit && bench_live_picture()->count < until; t += 0.002) {
+        fake_advance(0.002);
+        live_time += 0.002;
+        bench_engine_poll();
+        bench_live_poll((uint32_t)(live_time * 1000), true);
+    }
+    return bench_live_picture()->count >= until;
+}
+
+static void live_run(double seconds, bool free) {
+    for(double t = 0; t < seconds; t += 0.002) {
+        fake_advance(0.002);
+        live_time += 0.002;
+        bench_engine_poll();
+        bench_live_poll((uint32_t)(live_time * 1000), free);
+    }
+}
+
+static void test_live(void) {
+    fake_reset(squares, NULL);
+    bench_engine_reset();
+    const BenchLivePicture* picture = bench_live_picture();
+    CHECK(!bench_live_is_on() && !bench_live_key(BenchLiveKeyUp) && !fake_screen());
+    CHECK(ASK(1, BenchJobScreenKey, 1, BenchLiveKeyUp) == BenchJobBadState);
+    CHECK(ASK(1, BenchJobScreen) == BenchJobBadRequest);
+    CHECK(ASK(1, BenchJobScreen, 1, 1) == BenchJobOk && answer_size == 1);
+    CHECK(bench_live_is_on() && fake_screen() && !picture->count);
+
+    // 100 us a division, then 500 us: five periods of channel 0.
+    CHECK(live_wait(1, 1) && picture->division_us == 100 && !picture->triggered);
+    CHECK(picture->frequency[1] == 10000 && picture->duty[1] == 50, "%u", picture->frequency[1]);
+    CHECK(!picture->frequency[0]);
+    CHECK(ASK(1, BenchJobScreenKey, 1, BenchLiveKeyRight) == BenchJobOk);
+    CHECK(ASK(1, BenchJobScreenKey, 1, BenchLiveKeyRight) == BenchJobOk);
+    CHECK(ASK(1, BenchJobScreenKey, 1, 99) == BenchJobBadRequest);
+    CHECK(live_wait(1, 1) && picture->division_us == 500);
+    CHECK(picture->frequency[0] == 1000 && picture->duty[0] == 50, "%u", picture->frequency[0]);
+    for(uint16_t x = 0; x < BENCH_LIVE_POINTS; x++) {
+        CHECK((uint8_t)(picture->high[x] | picture->low[x]) == 0xFF, "a hole at %u", x);
+        CHECK(!(picture->high[x] & 4));
+    }
+
+    // Triggers put the edge in its place, whatever the time per division.
+    CHECK(ASK(1, BenchJobScreenKey, 1, BenchLiveKeyTrigger) == BenchJobOk);
+    for(uint8_t i = 0; i < 9; i++) {
+        CHECK(live_wait(2, 2) && picture->triggered);
+        const uint16_t t = BENCH_LIVE_TRIGGER;
+        for(uint16_t x = 0; x < BENCH_LIVE_POINTS; x++) {
+            const uint8_t seen = picture->high[x] | picture->low[x];
+            CHECK(seen == 0xFF, "a hole at %u of %u us", x, picture->division_us);
+        }
+        CHECK(!(picture->high[t - 1] & 1) && (picture->high[t] & 1), "at %u us", picture->division_us);
+        CHECK(bench_live_key(BenchLiveKeyLeft));
+    }
+    CHECK(bench_live_key(BenchLiveKeyTrigger));
+    CHECK(live_wait(1, 2) && picture->trigger == BenchLiveTriggerFalling && picture->triggered);
+    CHECK((picture->high[BENCH_LIVE_TRIGGER - 2] & 1) && !(picture->high[BENCH_LIVE_TRIGGER + 1] & 1));
+
+    // Nothing to trigger on: a picture all the same, a little later.
+    for(uint8_t i = 0; i < 9; i++) bench_live_key(BenchLiveKeyDown);
+    CHECK(picture->selected == BENCH_LIVE_CHANNELS - 1);
+    CHECK(live_wait(2, 2) && !picture->triggered);
+
+    // Held, it stays as it is.
+    CHECK(bench_live_key(BenchLiveKeyHold) && picture->hold);
+    uint32_t count = picture->count;
+    live_run(1, true);
+    CHECK(picture->count == count);
+    CHECK(bench_live_key(BenchLiveKeyHold) && live_wait(1, 1));
+
+    // Whoever needs the analyzer gets it.
+    live_run(0.01, false);
+    CHECK(picture->busy);
+    CHECK(
+        ASK(1, BenchJobLogicStart, 2, 3, 4, 100000, 4, 1000, 4, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0) ==
+            BenchJobOk,
+        "%u",
+        answer[0]);
+    count = picture->count;
+    for(uint8_t i = 0; i < 50; i++) {
+        live_run(0.002, false);
+        CHECK(ASK(1, BenchJobLogicStatus) == BenchJobOk);
+    }
+    CHECK(answer[1] == BenchStateDone && fetch() == 1000 && picture->count == count);
+    CHECK(ASK(1, BenchJobLogicStop) == BenchJobOk);
+    CHECK(live_wait(1, 1) && !picture->busy);
+
+    CHECK(ASK(1, BenchJobScreen, 1, 0) == BenchJobOk && !bench_live_is_on() && !fake_screen());
+    count = picture->count;
+    live_run(0.5, true);
+    CHECK(picture->count == count);
+    bench_engine_reset();
+}
+
 int main(void) {
     test_run_format();
     test_run_queue();
@@ -1073,6 +1172,7 @@ int main(void) {
     test_job_scope();
     test_job_generator();
     test_job_noise();
+    test_live();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
