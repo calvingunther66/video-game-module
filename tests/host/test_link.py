@@ -555,8 +555,10 @@ def test_bench(program):
     assert len(levels) == 20000
     trigger = struct.unpack_from("<Q", job(2), 15)[0]
     assert levels[trigger - 1] == 1 and levels[trigger] == 0
+    # The capture can start in the middle of the text: read it where it begins, after a pause.
+    start = bytes(levels).index(b"\1" * 200 + b"\0") + 200
     letters = bytes(
-        sum(levels[trigger + 5 + 10 * (10 * n + bit + 1)] << bit for bit in range(8))
+        sum(levels[start + 5 + 10 * (10 * n + bit + 1)] << bit for bit in range(8))
         for n in range(14)
     )
     assert letters == b"Flipware Bench", letters
