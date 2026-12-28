@@ -8,10 +8,11 @@ screen over HDMI, and adds:
 
 - **Coprocessor:** the Flipper can hand jobs to the module over the expansion link, and the module
   can send events back.
-- **Bus expander:** the module's breakout pins (GPIO 16, 17 and 21 to 29) are usable from the Flipper.
+- **Bus expander:** the module's breakout pins (GPIO 16, 17 and 21 to 29) are usable from the Flipper:
+  as inputs, outputs and analog inputs, and for PWM, I2C, SPI and a UART. 3.3 V only.
 - **Keyboard and mouse:** the Flipper can type and point through the module's own USB-C port.
-- **Logic analyzer:** the breakout pins show up in PulseView over USB-C, up to 126 MHz, with four slow
-  analog inputs. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
+- **Bench:** the breakout pins as a logic analyzer for PulseView over USB-C, up to 126 MHz, and as an
+  analyzer, slow scope and signal generator for the Flipper. 3.3 V only. See [docs/Bench.md](docs/Bench.md).
 - **Desktop:** the Flipper's screen beside a file manager for its SD card and its apps, on HDMI and in
   a window on a computer, whose keyboard and mouse work it. See [docs/Desktop.md](docs/Desktop.md).
 
@@ -50,9 +51,10 @@ cmake --build build    # build/app/flipware-vgm-<version>.uf2
 the place of the Flipper and of the computer on the USB port. `make -C tools/desktop_preview` draws
 the desktop's screens and compares them with the pictures in `tools/desktop_preview/golden/`; after a
 change that is meant to be seen, `make -C tools/desktop_preview golden` takes the new ones over.
-`tests/bench/run.sh` tests the logic analyzer, and `tests/bench/rp2040/run.sh build/app/firmware.elf`
-runs the whole firmware in an emulator of the RP2040. `tests/host/flipware.py` connects the simulated
-module to the real Flipware, which runs in FlipperEmu.
+`tests/bench/run.sh` and `tests/bench/rp2040/run.sh build/app/firmware.elf` test the logic analyzer,
+the second one with the whole firmware in an emulator of the RP2040, where `tests/bus/run.sh` checks
+the bus expander's signals. `tests/host/flipware.py` connects the simulated module to the real
+Flipware, which runs in FlipperEmu.
 
 ## Working on it
 

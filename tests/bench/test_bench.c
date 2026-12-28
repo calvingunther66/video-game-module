@@ -1,5 +1,7 @@
 // Host tests of the Bench capture core. Run with tests/bench/run.sh.
 #include "bench_engine.h"
+#include "bench_job.h"
+#include "bench_pattern.h"
 #include "bench_sigrok.h"
 #include "bench_synth.h"
 #include "fake_hw.h"
@@ -784,6 +786,277 @@ static void test_synth(void) {
     }
 }
 
+// ---- jobs ----------------------------------------------------------------
+
+static uint8_t answer[4096];
+static size_t answer_size;
+
+// Runs a job given as (size, value) pairs that end with size 0, followed by
+// raw bytes.
+static uint8_t ask_with(const void* tail, size_t tail_size, const uint64_t* arguments) {
+    uint8_t in[4096];
+    size_t size = 0;
+    for(; arguments[0]; arguments += 2) {
+        for(uint64_t i = 0; i < arguments[0]; i++) in[size++] = arguments[1] >> (8 * i);
+    }
+    memcpy(in + size, tail, tail_size);
+    memset(answer, 0xEE, sizeof(answer));
+    CHECK(bench_job_run(in, size + tail_size, answer, sizeof(answer), &answer_size, false));
+    return answer[0];
+}
+#define ASK(...)              ask_with("", 0, (const uint64_t[]){__VA_ARGS__, 0})
+#define ASK_WITH(tail, n, ...) ask_with(tail, n, (const uint64_t[]){__VA_ARGS__, 0})
+
+static uint64_t field(size_t at, uint8_t size) {
+    uint64_t value = 0;
+    for(uint8_t i = 0; i < size; i++) value |= (uint64_t)answer[at + i] << (8 * i);
+    return value;
+}
+
+static uint32_t released(double seconds) {
+    (void)seconds;
+    return 0x3FFFFFFF; // pull-ups
+}
+
+static BenchState job_wait(double limit) {
+    for(double t = 0; t < limit; t += 0.001) {
+        fake_advance(0.001);
+        bench_engine_poll();
+        CHECK(ASK(1, BenchJobLogicStatus) == BenchJobOk && answer_size == 24);
+        if(answer[1] == BenchStateDone || answer[1] == BenchStateFailed) break;
+    }
+    return answer[1];
+}
+
+static Track fetched;
+static uint64_t fetch(void) {
+    memset(&fetched, 0, sizeof(fetched));
+    uint64_t samples = 0;
+    uint32_t last = ~0u;
+    for(uint16_t part = 0;; part++) {
+        CHECK(ASK(1, BenchJobLogicRead, 2, part) == BenchJobOk, "part %d", part);
+        CHECK(field(1, 2) == part);
+        const bool more = answer[3];
+        for(size_t at = 4; at < answer_size;) {
+            BenchRun run;
+            const size_t used = bench_run_decode(answer + at, answer_size - at, &run);
+            CHECK(used);
+            if(!used) return samples;
+            // Neighbours with the same value would be a waste of the link.
+            CHECK(run.value != last);
+            last = run.value;
+            if(fetched.used < sizeof(fetched.value) / sizeof(fetched.value[0])) {
+                fetched.value[fetched.used] = run.value;
+                fetched.count[fetched.used++] = run.count;
+            }
+            samples += run.count;
+            at += used;
+        }
+        if(!more) return samples;
+    }
+}
+
+static void test_job_logic(void) {
+    fake_reset(squares, NULL);
+    CHECK(ASK(1, BenchJobInfo) == BenchJobOk && answer_size == 11);
+    CHECK(answer[1] == BENCH_JOB_VERSION && answer[2] == 11 && field(6, 4) == 126000000);
+    CHECK(ASK(1, BenchJobLogicRead, 2, 0) == BenchJobBadState);
+    CHECK(ASK(1, 0x7F) == BenchJobBadRequest);
+    CHECK(ASK(1, BenchJobLogicStart, 2, 1) == BenchJobBadRequest); // too short
+
+    // 1 kHz on channel 0, half a second at 1 MHz, trigger on a rising edge
+    CHECK(
+        ASK(1, BenchJobLogicStart, 2, 3, 4, 1000000, 4, 500000, 4, 1000, 2, 0, 2, 0, 2, 1, 2, 0, 2, 0) ==
+        BenchJobOk);
+    CHECK(field(1, 4) == 1000000);
+    CHECK(ASK(1, BenchJobLogicRead, 2, 0) == BenchJobBadState);
+    CHECK(job_wait(2) == BenchStateDone);
+    CHECK(field(8, 8) == 500000 && field(16, 8) == 500, "%d", (int)field(16, 8));
+    CHECK(fetch() == 500000);
+    CHECK(fetched.used >= 9999 / 10 && fetched.count[5] == 50);
+    CHECK(fetch() == 500000); // again
+    CHECK(ASK(1, BenchJobLogicRead, 2, 0) == BenchJobOk);
+    CHECK(ASK(1, BenchJobLogicRead, 2, 2) == BenchJobBadState); // out of order
+
+    // While it is held a computer is told so, and the other way round.
+    CHECK(bench_job_holds());
+    uint8_t start[31] = {BenchJobLogicStart, 1};
+    start[3] = 0x10;
+    CHECK(bench_job_run(start, 25, answer, sizeof(answer), &answer_size, true));
+    CHECK(answer[0] == BenchJobBusy, "%d", answer[0]);
+    CHECK(ASK(1, BenchJobLogicFree) == BenchJobOk && !bench_job_holds());
+    CHECK(fake_blocks_in_use() == 0);
+}
+
+// Many parts: a signal with more edges than one answer holds
+static void test_job_parts(void) {
+    fake_reset(squares, NULL);
+    const uint8_t runs[] = {0x01, 1 << 3, 0x00, 1 << 3};
+    CHECK(ASK_WITH(runs, 4, 1, BenchJobGenPattern, 2, 4, 1, BENCH_JOB_LOOP, 4, 100000) == BenchJobOk);
+    CHECK(ASK(1, BenchJobLogicStart, 2, 7, 4, 1000000, 4, 100000, 4, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0) ==
+          BenchJobOk);
+    CHECK(job_wait(1) == BenchStateDone);
+    CHECK(fetch() == 100000);
+    CHECK(ASK(1, BenchJobGenStop) == BenchJobOk);
+    bench_job_release();
+}
+
+static uint16_t slope(uint8_t input, double seconds) {
+    const double phase = seconds * 100 - (uint64_t)(seconds * 100);
+    return input == 1 ? 4095 * phase : 1000 + input;
+}
+
+static void test_job_scope(void) {
+    fake_reset(quiet, slope);
+    CHECK(ASK(1, BenchJobScopeRead, 1, 0xFF, 1, 0, 2, 0, 2, 128, 2, 0, 2, 1) == BenchJobBadState);
+    CHECK(ASK(1, BenchJobScopeStart, 1, 3, 4, 400000) == BenchJobBadRate);
+    CHECK(ASK(1, BenchJobScopeStart, 1, 6, 4, 20000) == BenchJobOk && field(1, 4) == 20000);
+    CHECK(ASK(1, BenchJobScopeRead, 1, 0xFF, 1, 0, 2, 0, 2, 128, 2, 0, 2, 1) == BenchJobOk);
+    CHECK(answer[1] == 0 && answer_size == 2); // nothing yet
+    for(double t = 0; t < 1; t += 0.05) {
+        fake_advance(0.05);
+        // The ramp of 10 ms has 200 samples: 20.5 a step.
+        CHECK(ASK(1, BenchJobScopeRead, 1, 1, 1, 0, 2, 2048, 2, 128, 2, 32, 2, 1) == BenchJobOk);
+        CHECK(answer[1] == 3 && answer_size == 2 + 128 * 4, "%d", answer[1]);
+        const int at = field(2 + 32 * 4, 2), before = field(2 + 31 * 4, 2);
+        CHECK(at >= 2048 && before < 2048 && at < 2048 + 42, "%d %d", before, at);
+        CHECK(field(2 + 32 * 4 + 2, 2) == 1002);
+    }
+    // Falling: from the top to the bottom at once
+    CHECK(ASK(1, BenchJobScopeRead, 1, 1, 1, 1, 2, 2048, 2, 128, 2, 32, 2, 2) == BenchJobOk);
+    CHECK(answer[1] == 3 && field(2 + 32 * 4, 2) < 100 && field(2 + 31 * 4, 2) > 3900);
+    // A level that is never crossed: the newest samples
+    CHECK(ASK(1, BenchJobScopeRead, 1, 2, 1, 0, 2, 2048, 2, 128, 2, 32, 2, 1) == BenchJobOk);
+    CHECK(answer[1] == 1);
+    CHECK(ASK(1, BenchJobScopeRead, 1, 0, 1, 0, 2, 2048, 2, 128, 2, 32, 2, 1) == BenchJobBadRequest);
+    CHECK(ASK(1, BenchJobScopeRead, 1, 1, 1, 0, 2, 2048, 2, 1000, 2, 32, 2, 30) == BenchJobBadRequest);
+    CHECK(ASK(1, BenchJobScopeStop) == BenchJobOk);
+    CHECK(fake_blocks_in_use() == 0);
+}
+
+// The generator into the analyzer
+static void test_job_generator(void) {
+    fake_reset(released, NULL);
+    const char text[] = "Bench";
+    CHECK(
+        ASK_WITH(text, 5, 1, BenchJobGenUart, 1, 3, 1, BENCH_JOB_LOOP, 4, 9600, 1, 8, 1, 'N', 1, 1, 2, 20) ==
+        BenchJobOk);
+    CHECK(labs((long)field(1, 4) - 76800) < 80, "%d", (int)field(1, 4));
+    CHECK(ASK(1, BenchJobGenPwm, 1, 4, 4, 50, 2, 75) == BenchJobOk && field(1, 4) == 50);
+    CHECK(ASK(1, BenchJobGenStatus) == BenchJobOk);
+    CHECK(answer[1] == 1 && field(2, 2) == 8 && field(4, 2) == 16);
+
+    CHECK(
+        ASK(1, BenchJobLogicStart, 2, 0x18, 4, 960000, 4, 96000, 4, 100, 2, 0, 2, 0, 2, 0, 2, 8, 2, 0) ==
+        BenchJobOk);
+    CHECK(job_wait(1) == BenchStateDone);
+    CHECK(fetch() == 96000);
+    // Decode channel 3: 100 samples a bit, from the trigger on
+    CHECK(ASK(1, BenchJobLogicStatus) == BenchJobOk);
+    const uint64_t trigger = field(16, 8);
+    for(int byte = 0; byte < 5; byte++) {
+        uint8_t got = 0;
+        for(int bit = 0; bit < 8; bit++) {
+            uint64_t at = trigger + (uint64_t)((byte * 10 + bit + 1.5) * 100);
+            size_t run = 0;
+            while(at >= fetched.count[run]) at -= fetched.count[run++];
+            if(fetched.value[run] & 8) got |= 1 << bit;
+        }
+        CHECK(got == text[byte], "%d: %02x", byte, got);
+    }
+
+    // Replaying that capture replaces the UART, and stops PWM on its channels.
+    CHECK(ASK(1, BenchJobGenReplay, 2, 0x18, 1, 0) == BenchJobOk);
+    CHECK(ASK(1, BenchJobGenStatus) == BenchJobOk);
+    CHECK(answer[1] == 1 && field(2, 2) == 0x18 && field(4, 2) == 0);
+    fake_advance(0.2);
+    CHECK(ASK(1, BenchJobGenStatus) == BenchJobOk && answer[1] == 0); // one pass
+
+    // I2C pulls low only
+    const uint8_t bytes[] = {0x01, 0x80};
+    CHECK(
+        ASK_WITH(bytes, 2, 1, BenchJobGenI2c, 1, 1, 1, 2, 1, BENCH_JOB_LOOP, 4, 100000, 1, 0x3C, 2, 1) ==
+        BenchJobOk);
+    CHECK(ASK(1, BenchJobLogicStart, 2, 7, 4, 1000000, 4, 5000, 4, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0) ==
+          BenchJobOk);
+    CHECK(job_wait(1) == BenchStateDone && fetch() == 5000);
+    int clocks = 0;
+    for(size_t i = 1; i < fetched.used; i++) {
+        CHECK(fetched.value[i] & 1);
+        clocks += (fetched.value[i] & 2) && !(fetched.value[i - 1] & 2);
+    }
+    CHECK(clocks >= 27 * 3 && clocks <= 28 * 5, "%d", clocks);
+
+    // Arguments that can't be
+    CHECK(ASK_WITH(bytes, 2, 1, BenchJobGenI2c, 1, 1, 1, 1, 1, 0, 4, 100000, 1, 0x3C, 2, 1) ==
+          BenchJobBadRequest);
+    CHECK(ASK_WITH(bytes, 2, 1, BenchJobGenSpi, 1, 0, 1, 1, 1, 2, 1, 4, 1, 0, 4, 1000, 2, 0) ==
+          BenchJobBadRequest);
+    CHECK(ASK_WITH(bytes, 2, 1, BenchJobGenSpi, 1, 0, 1, 1, 1, 8, 1, 0, 1, 0, 4, 20000000, 2, 0) ==
+          BenchJobBadRate);
+    CHECK(ASK_WITH(bytes, 2, 1, BenchJobGenSpi, 1, 0, 1, 1, 1, 8, 1, 0, 1, 0, 4, 1000000, 2, 0) ==
+          BenchJobOk);
+    CHECK(fake_led_released()); // chip select is on one of its pins
+    CHECK(ASK(1, BenchJobGenPwm, 1, 9, 4, 50, 2, 75) == BenchJobBadRate); // PicoDVI's slice
+    CHECK(ASK(1, BenchJobGenPwm, 1, 8, 4, 50, 2, 1001) == BenchJobBadRequest);
+    CHECK(ASK(1, BenchJobGenPwm, 1, 8, 4, 50, 2, 1000) == BenchJobOk); // takes the pin
+    CHECK(!fake_generating() && fake_led_released());
+    CHECK(ASK(1, BenchJobGenStop) == BenchJobOk);
+    CHECK(!fake_led_released() && fake_patterns_in_use() == 0);
+
+    // More than fits
+    uint8_t long_runs[4000];
+    for(size_t i = 0; i < sizeof(long_runs); i += 2) {
+        long_runs[i] = i / 2 & 1;
+        long_runs[i + 1] = 8;
+    }
+    CHECK(ASK_WITH(long_runs, 4000, 1, BenchJobGenPattern, 2, 1, 1, 0, 4, 1000) == BenchJobOk);
+    CHECK(ASK_WITH(long_runs, 3999, 1, BenchJobGenPattern, 2, 1, 1, 0, 4, 1000) == BenchJobBadRequest);
+    CHECK(fake_patterns_in_use() == 0);
+    bench_job_release();
+    CHECK(fake_blocks_in_use() == 0);
+}
+
+static void test_job_noise(void) {
+    fake_reset(squares, slope);
+    for(int i = 0; i < 20000; i++) {
+        uint8_t in[24];
+        size_t size = 1 + rnd(sizeof(in) - 1);
+        for(size_t n = 0; n < size; n++) in[n] = rnd(4) ? rnd(12) : rnd(256);
+        in[0] = (uint8_t[]){0, 1, 2, 3, 4, 5, 16, 17, 18, 32, 33, 34, 35, 36, 37, 38, 39, 40}[rnd(18)];
+        memset(answer, 0xEE, sizeof(answer));
+        CHECK(bench_job_run(in, size, answer, 256, &answer_size, false));
+        CHECK(answer_size >= 1 && answer_size <= 256 && answer[256] == 0xEE);
+        CHECK(answer[0] <= BenchJobBadState && (answer[0] == BenchJobOk || answer_size == 1));
+        fake_advance(0.0002);
+        bench_engine_poll();
+    }
+    ASK(1, BenchJobGenStop);
+    bench_job_release();
+    CHECK(fake_blocks_in_use() == 0 && fake_patterns_in_use() == 0 && !fake_led_released());
+}
+
+static void test_pattern(void) {
+    static uint32_t words[64];
+    BenchPattern pattern = {.words = words, .capacity = 64};
+    CHECK(!bench_pattern_init(&pattern, 1, false, 99));
+    CHECK(!bench_pattern_init(&pattern, 1, false, BENCH_PATTERN_MAX_RATE_HZ + 1));
+    CHECK(!bench_pattern_init(&pattern, 0, false, 1000));
+    for(uint32_t rate = 100; rate < 60000000; rate = rate * 3 + 7) {
+        CHECK(bench_pattern_init(&pattern, 1, false, rate));
+        const uint32_t real = bench_pattern_rate(&pattern);
+        CHECK(labs((long)real - (long)rate) <= rate / 500 + 1, "%u: %u", rate, real);
+        // No step is lost at the seams of long runs.
+        for(uint32_t count = 1; count < 200000; count = count * 5 / 4 + 1) {
+            pattern.count = 0;
+            if(!bench_pattern_push(&pattern, 1, count)) break;
+            uint64_t cycles = 0;
+            for(uint32_t i = 0; i < pattern.count; i++) cycles += (words[i] >> 16) + 3;
+            CHECK(cycles == (uint64_t)count * pattern.cycles, "%u", count);
+        }
+    }
+}
+
 int main(void) {
     test_run_format();
     test_run_queue();
@@ -794,6 +1067,12 @@ int main(void) {
     test_analog();
     test_sigrok();
     test_synth();
+    test_pattern();
+    test_job_logic();
+    test_job_parts();
+    test_job_scope();
+    test_job_generator();
+    test_job_noise();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

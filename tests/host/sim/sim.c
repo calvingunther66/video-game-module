@@ -10,9 +10,11 @@
  *   viewer 0|1      a program has the display port open (file descriptor 4)
  *   screen          the texts on the desktop's screen: "text X Y COLOUR STRING"
  *   view            opens a view of its own in place of the desktop
+ *   serial HEX      these bytes come in on the bus expander's UART
  *   event T N       coproc_event_send(): task T, N counted bytes
  */
 #include "sim_hw.h"
+#include "sim_bench.h"
 #include "coproc.h"
 #include "desktop/desktop.h"
 #include "desktop/desktop_task.h"
@@ -33,10 +35,12 @@
 #include <FreeRTOS.h>
 #include <task.h>
 
+void sim_bus_serial(const char* hex);
+
 #define LINK_FD 3
 #define PINS    30
 
-static void say(const char* text) {
+void sim_say(const char* text) {
     // Not stdio: a task switched out inside it would keep its lock.
     const ssize_t n = write(1, text, strlen(text));
     (void)n;
@@ -71,7 +75,7 @@ void uart_set_baudrate(uart_inst_t* uart, uint baud) {
     (void)uart;
     char line[32];
     snprintf(line, sizeof(line), "baud %u\n", baud);
-    say(line);
+    sim_say(line);
 }
 bool uart_is_readable(uart_inst_t* uart) {
     (void)uart;
@@ -183,7 +187,7 @@ static void on_message(const PB_Main* message) {
     const PB_Gui_ScreenFrame* frame = &message->content.gui_screen_frame;
     char line[32];
     snprintf(line, sizeof(line), "frame %u %u\n", frame->orientation, frame->data->bytes[0]);
-    say(line);
+    sim_say(line);
 }
 
 void __real_uart_link_set_listener(const LinkListener* wanted);
@@ -227,7 +231,7 @@ static void tell_view(const char* what, int a, int b, int c, int count) {
     for(int i = 0; i < count; i++)
         n += snprintf(line + n, sizeof(line) - (size_t)n, " %d", values[i]);
     snprintf(line + n, sizeof(line) - (size_t)n, "\n");
-    say(line);
+    sim_say(line);
 }
 static void view_render(void) { gfx_clear(DT_C_ACCENT); }
 static bool view_key(uint8_t key, bool long_press) {
@@ -274,14 +278,16 @@ static void command(const char* line) {
     } else if(strcmp(line, "view") == 0) {
         desktop_view_open(&test_view);
     } else if(strcmp(line, "screen") == 0) {
-        say(drawn);
+        sim_say(drawn);
+    } else if(!strncmp(line, "serial ", 7)) {
+        sim_bus_serial(line + 7);
     } else if(sscanf(line, "event %d %d", &a, &b) == 2) {
         static uint8_t data[COPROC_MAX_MESSAGE_SIZE];
         for(int i = 0; i < b; i++) data[i] = (uint8_t)i;
-        say(coproc_event_send((uint8_t)a, data, (size_t)b) ? "event sent\n" : "event dropped\n");
+        sim_say(coproc_event_send((uint8_t)a, data, (size_t)b) ? "event sent\n" : "event dropped\n");
         return;
     }
-    say("ok\n");
+    sim_say("ok\n");
 }
 
 // Stands in for the interrupts: every tick it looks for bytes and commands.
@@ -309,6 +315,7 @@ static void hardware_task(void* unused) {
             command(line);
         }
         if(got == 0) _exit(0);
+        sim_bench_tick();
         vTaskDelay(1);
     }
 }
@@ -322,6 +329,7 @@ int main(void) {
     sim_usb_init();
     uart_protocol_init();
     coproc_init();
+    sim_bench_init();
     xTaskCreate(hardware_task, "hardware", 4096, NULL, 2, NULL);
     vTaskStartScheduler();
     return 0;

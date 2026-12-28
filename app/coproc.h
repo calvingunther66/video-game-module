@@ -28,8 +28,8 @@ extern "C" {
 #define COPROC_TASK_GPIO                  4 // coproc_gpio.h; events: pin edges
 #define COPROC_TASK_EVENTS                5 // subscribe; events: job progress
 #define COPROC_TASK_MOTION                6 // reserved; events: IMU data ready
-#define COPROC_TASK_BUS                   7 // reserved; events: UART bytes
-#define COPROC_TASK_BENCH                 8 // logic analyser and signal generator
+#define COPROC_TASK_BUS                   7 // coproc_bus.h; events: UART bytes
+#define COPROC_TASK_BENCH                 8 // bench/bench_job.h: logic analyzer, scope, generator
 #define COPROC_TASK_DESKTOP               9 // drawing for the desktop
 #define COPROC_TASK_COUNT                 32
 

@@ -6,10 +6,18 @@
 #include <pico/stdlib.h>
 
 #include "bench_hw.h"
+#include "bench_job.h"
 #include "bench_runs.h"
 #include "bench_sigrok.h"
 
 static uint8_t blocks_used;
+
+uint32_t* bench_hw_pattern_alloc(uint32_t words) {
+    return malloc(words * 4);
+}
+void bench_hw_pattern_free(uint32_t* words) {
+    free(words);
+}
 
 uint32_t* bench_hw_block_alloc(void) {
     if(blocks_used == 20) return NULL;
@@ -24,7 +32,22 @@ void bench_hw_led_release(bool released) {
     (void)released;
 }
 
+// "=" starts a job as the Flipper sends it: size (two bytes, low one first) and
+// the job. The answer comes back in the same form.
+static void run_job(void) {
+    static uint8_t in[4096], out[4096];
+    size_t size = uart_getc(uart0);
+    size |= (size_t)uart_getc(uart0) << 8;
+    for(size_t i = 0; i < size; i++) in[i] = uart_getc(uart0);
+    size_t answer = 0;
+    bench_job_run(in, size, out, sizeof(out), &answer, false);
+    uart_putc_raw(uart0, answer);
+    uart_putc_raw(uart0, answer >> 8);
+    for(size_t i = 0; i < answer; i++) uart_putc_raw(uart0, out[i]);
+}
+
 int main(void) {
+    set_sys_clock_khz(BENCH_CLK_SYS_HZ / 1000, true);
     uart_init(uart0, 115200);
     gpio_set_function(0, GPIO_FUNC_UART);
     gpio_set_function(1, GPIO_FUNC_UART);
@@ -35,6 +58,10 @@ int main(void) {
     while(true) {
         while(uart_is_readable(uart0)) {
             const uint8_t byte = uart_getc(uart0);
+            if(byte == '=') {
+                run_job();
+                continue;
+            }
             bench_sigrok_receive(&server, &byte, 1);
         }
         bench_engine_poll();

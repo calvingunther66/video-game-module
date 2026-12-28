@@ -1,7 +1,7 @@
 # VGM Bench
 
-The module's breakout pins as a logic analyzer and a slow oscilloscope, for PulseView or `sigrok-cli`
-on a computer.
+The module's breakout pins as a logic analyzer, a slow oscilloscope and a signal generator: for
+PulseView or `sigrok-cli` on a computer, and for the VGM Bench app on the Flipper.
 
 > **3.3 V only.** The pins go straight to the RP2040, which is not 5 V tolerant. More than 3.6 V or
 > less than -0.3 V on a pin can destroy the module. Put a level shifter or a divider in front of 5 V
@@ -58,6 +58,24 @@ sigrok-cli -d raspberrypi-pico:conn=/dev/ttyACM2 -c samplerate=1000000 -C D2 --s
 - The time that the trigger is at is exact to a sample up to 4 MHz. Above, the module finds it by
   looking at the samples around the moment its hardware saw it.
 
+## With the Flipper
+
+The VGM Bench app drives the module over the expansion link, with the jobs in
+[bench_job.h](../app/bench/bench_job.h). On top of the analyzer it has:
+
+- **Scope:** up to 500 kHz shared between GPIO 26 to 29, 12 bits, with a level trigger.
+- **PWM and clocks:** 16 Hz and up on any pin but GPIO 24 and 25. The frequency is exact to
+  1 in 2000 up to 100 kHz. GPIO 16 and 17 share a frequency, and so do 22 and 23, 26 and 27, 28 and 29.
+- **Patterns:** any sequence of levels at up to 63 million steps a second, 4096 steps long, once or
+  over and over. UART, I2C and SPI messages and the last capture are turned into one. I2C lines are
+  only ever pulled low.
+
+There is one analyzer. While PulseView captures, the app is told that it is in use, and the other way
+round. The generator can run in both cases, so PulseView can look at what the Flipper sends.
+
+Before the generator drives a pin, make sure that nothing else does: two outputs against each other
+can damage both.
+
 ## How it works
 
 `app/bench/` has no parts of sigrok or of other analyzers in it. The protocol of the
@@ -69,16 +87,21 @@ sigrok-cli -d raspberrypi-pico:conn=/dev/ttyACM2 -c samplerate=1000000 -C D2 --s
 | `bench_window.c`, `bench_scan.c`, `bench_runs.c` | Raw samples to runs of equal values, and the search for the trigger |
 | `bench_engine.c` | One capture from start to end |
 | `bench_sigrok.c` | The serial protocol |
+| `bench_job.c` | The Flipper's jobs |
+| `bench_scope.c` | The scope: the newest stretch of samples that starts at a trigger |
+| `bench_synth.c`, `bench_pattern.c`, `bench_gen_rp2040.c` | The generator: messages to runs, runs to steps, and a state machine that plays them |
 | `bench.c` | Tasks, memory and USB |
 
 PicoDVI needs the chip at 252 MHz, uses six DMA channels and three state machines of PIO 0, and
 reads its picture from the same RAM. A capture takes three more DMA channels, up to two state
-machines on either PIO, and two DMA channels for the ADC, all of which it gives back.
+machines on either PIO, and two DMA channels for the ADC, all of which it gives back. A pattern takes
+two DMA channels and a state machine, so logic, analog inputs and a pattern don't all fit at once.
 
 ## Tests
 
 | | |
 |---|---|
 | `tests/bench/run.sh` | The portable part, on the computer |
+| `tests/host/run.sh test_bench` | The jobs over the simulated link |
 | `tests/bench/rp2040/run.sh firmware.elf` | The capture hardware and the whole firmware, in an emulator of the RP2040. Needs Node.js |
 | `tests/bench/sim.sh` | A pretend module on a pseudo-terminal, to try `sigrok-cli` with |
